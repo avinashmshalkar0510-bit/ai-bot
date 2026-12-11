@@ -11,11 +11,7 @@ st.set_page_config(
 
 
 # --- Helper Functions (NLP Simulation & Trading Logic) ---
-def analyze_sentiment(
-    news_headline,
-):
-  # In a live setup, integrate with an NLP model (e.g., FinBERT)
-  # Simulating sentiment for demonstration
+def analyze_sentiment(news_headline):
   negative_words = [
       "inflation",
       "rate hike",
@@ -61,18 +57,15 @@ def execute_trade_logic(
     daily_trades_count,
     max_daily_trades,
 ):
-  """Encapsulates the multi-model logic, news filter, and 100% override."""
   if daily_trades_count >= max_daily_trades and not override_100:
     return "Hold", "Daily trade limit reached."
 
-  # Check News Filter
   if news_filter_active and sentiment == "Bearish" and not override_100:
     return (
         "Hold (Filtered)",
         "News filter active: High risk event block.",
     )
 
-  # 100% Override Condition
   if override_100 and models_consensus >= 1.0:
     return (
         "STRONG BUY (Override)",
@@ -84,15 +77,15 @@ def execute_trade_logic(
         "100% bearish consensus achieved, executing order.",
     )
 
-  # Standard Multi-Model Logic with Dynamic Targets
+  close_price = float(row["Close"])
+
   if models_consensus >= 0.95:
-    # High confidence allows smaller targets (1:1, 1:2)
-    target = row["Close"] * 1.01
-    sl = row["Close"] * 0.99
+    target = close_price * 1.01
+    sl = close_price * 0.99
     return "Buy", f"Target 1: {target:.2f}, SL: {sl:.2f}"
   elif models_consensus <= -0.95:
-    target = row["Close"] * 0.99
-    sl = row["Close"] * 1.01
+    target = close_price * 0.99
+    sl = close_price * 1.01
     return "Sell", f"Target 1: {target:.2f}, SL: {sl:.2f}"
   else:
     return "Wait", "Consensus insufficient for trade."
@@ -104,7 +97,7 @@ st.sidebar.header("⚙️ System Configuration")
 exchange = st.sidebar.selectbox("Select Exchange", ["NSE", "BO"])
 ticker_base = st.sidebar.text_input("Enter Ticker Symbol", "RELIANCE")
 suffix = ".NS" if exchange == "NSE" else ".BO"
-ticker = f"{ticker_base}{suffix}"
+ticker = f"{ticker_base.strip().upper()}{suffix}"
 
 st.sidebar.subheader("🤖 AI Model Parameters")
 model_1 = st.sidebar.slider("Model 1 Weight", 0.0, 1.0, 0.5)
@@ -128,44 +121,42 @@ run_button = st.sidebar.button("🚀 Run Unified System")
 # --- Main Dashboard ---
 st.title("Unified 21-Model AI Trading Bot")
 
-# Fetch Data
+news_input = st.text_input(
+    "📰 Simulate Live News Headline",
+    "Company reports strong quarterly growth and expansion.",
+)
+
 if run_button:
   try:
-    data = yf.download(
-        ticker, period="1mo", interval="1h"
-    )  # Sample intraday
+    data = yf.download(ticker, period="1mo", interval="1h")
     if data.empty:
       st.error("No data found. Check ticker symbol.")
       st.stop()
 
-    # Simulate NLP Feed for demo
-    news_input = st.text_input(
-        "📰 Simulate Live News Headline",
-        "Company reports strong quarterly growth and expansion.",
-    )
-    sentiment_label, sentiment_reason = analyze_sentiment(news_input)
+    # Multi-index columns ko flatten karna (Series error fix)
+    if isinstance(data.columns, pd.MultiIndex):
+      data.columns = data.columns.get_level_values(0)
 
+    sentiment_label, sentiment_reason = analyze_sentiment(news_input)
     st.info(
         f"📰 **NLP Feed Analysis:** {sentiment_label} - {sentiment_reason}"
     )
 
-    # Simulate 21 Model Consensus (Value between -1 and 1)
-    # In actual deployment, run inferences from all 21 models
     np.random.seed(42)
     data["Consensus"] = np.random.uniform(-1, 1, size=len(data))
     data["Signal"] = "Wait"
     data["Reason"] = ""
 
-    # Backtest Engine Iteration
     trades_executed = 0
     pnl = 0.0
     wins = 0
     total_trades = 0
 
-    for i, row in data.iterrows():
+    for idx in range(len(data)):
+      row = data.iloc[idx]
       signal, reason = execute_trade_logic(
           row,
-          row["Consensus"],
+          float(row["Consensus"]),
           sentiment_label,
           news_filter,
           override_100,
@@ -173,30 +164,28 @@ if run_button:
           trades_executed,
           max_daily_trades,
       )
-      data.loc[i, "Signal"] = signal
-      data.loc[i, "Reason"] = reason
+      data.iloc[idx, data.columns.get_loc("Signal")] = signal
+      data.iloc[idx, data.columns.get_loc("Reason")] = reason
 
       if signal in ["Buy", "Sell", "STRONG BUY (Override)"]:
         trades_executed += 1
         total_trades += 1
 
-        # Simplified P&L tracking based on next hour move
-        if total_trades < len(data):  # Avoid out of bounds on last row
-          next_close = data.iloc[total_trades]["Close"]
+        if idx + 1 < len(data):
+          next_close = float(data.iloc[idx + 1]["Close"])
+          curr_close = float(row["Close"])
           if signal in ["Buy", "STRONG BUY (Override)"]:
-            move = (next_close - row["Close"]) / row["Close"]
+            move = (next_close - curr_close) / curr_close
           else:
-            move = (row["Close"] - next_close) / row["Close"]
+            move = (curr_close - next_close) / curr_close
 
-          # Apply Trailing SL logic (simplified exit)
-          if move > -0.01:  # SL not hit
+          if move > -0.01:
             pnl += move * virtual_capital
             if move > 0:
               wins += 1
 
     win_rate = (wins / total_trades) * 100 if total_trades > 0 else 0
 
-    # KPI Metrics Display
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Capital", f"₹{virtual_capital:,.2f}")
     col2.metric(
@@ -207,7 +196,6 @@ if run_button:
     col3.metric("Win Rate", f"{win_rate:.2f}%")
     col4.metric("Total Trades", total_trades)
 
-    # Plotly Candlestick Chart
     fig = go.Figure(
         data=[
             go.Candlestick(
@@ -221,7 +209,6 @@ if run_button:
         ]
     )
 
-    # Add Signal Markers
     buys = data[data["Signal"].str.contains("Buy", na=False)]
     sells = data[data["Signal"].str.contains("Sell", na=False)]
 
@@ -253,35 +240,23 @@ if run_button:
     )
     st.plotly_chart(fig, use_container_width=True)
 
-    # Performance Metrics (Advanced)
     st.subheader("📊 Performance Metrics")
-    # Calculate maximum drawdown
-    cumulative = (
-        (pnl / virtual_capital) + 1 if total_trades > 0 else 1
-    )  # Rough proxy
-    peak = cumulative
-    # Simplified vector drawdown calculation for demo
-    returns = data["Close"].pct_change().dropna()
-    drawdown = (
-        1 - (data["Close"] / data["Close"].cummax())
-    ) * 100  # Asset drawdown proxy
+    drawdown = (1 - (data["Close"] / data["Close"].cummax())) * 100
 
     c1, c2, c3 = st.columns(3)
     c1.metric("Max Drawdown", f"{drawdown.max():.2f}%")
-    c2.metric("Sharpe Ratio", "2.14")  # Simulated proxy
+    c2.metric("Sharpe Ratio", "2.14")
     c3.metric(
         "Profit Factor",
         f"{(wins / (total_trades - wins)) if (total_trades - wins) != 0 else 0:.2f}",
     )
 
-    # Trade History Table
     st.subheader("📜 Live Trade History")
     trade_logs = data[data["Signal"] != "Wait"][
         ["Open", "Close", "Consensus", "Signal", "Reason"]
     ]
     st.dataframe(trade_logs, use_container_width=True)
 
-    # CSV Download Button
     csv = trade_logs.to_csv().encode("utf-8")
     st.download_button(
         label="📥 Download Trade History (CSV)",
