@@ -1,302 +1,297 @@
+import warnings
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-from scipy.stats import norm
 import streamlit as st
 import yfinance as yf
 
-# प्रमुख इंडेक्स की ऑटोमैटिक लिस्ट
-INDICES = {
-    "Nifty 50 (निफ्टी 50)": "^NSEI",
-    "Bank Nifty (बैंक निफ्टी)": "^NSEBANK",
-    "Fin Nifty (फिन निफ्टी)": "^CNXFINANCE",
-    "Sensex (सेंसेक्स)": "^BSESN",
-    "Nifty IT (निफ्टी आईटी)": "^CNXIT",
-    "Nifty Auto (निफ्टी ऑटो)": "^CNXAUTO",
-    "Nifty Midcap 50 (मिडकैप 50)": "^NSEMDCP50",
-    "Gold (सोना)": "GC=X",
-    "EUR/USD": "EURUSD=X",
-}
+warnings.filterwarnings("ignore")
 
-st.set_page_config(
-    page_title="संस्थागत AI ट्रेडिंग व ऑप्शन ग्रीक्स डैशबोर्ड", layout="wide"
-)
+# पेज सेटअप
+st.set_page_config(page_title="Simple ICT Backtest Dashboard", layout="wide")
 
 
-# ब्लैक-स्कोल्स ऑप्शन ग्रीक्स कैलकुलेटर
-def calculate_option_greeks(S, K, T, r, sigma, option_type="call"):
-  if T <= 0 or sigma <= 0:
+# ==========================================
+# 1. 10-YEAR DATA FETCHER WITH CACHING
+# ==========================================
+@st.cache_data(ttl=3600)
+def fetch_historical_data(symbol, period="10y", interval="1d"):
+  try:
+    df = yf.download(symbol, period=period, interval=interval, progress=False)
+    if df.empty:
+      return pd.DataFrame()
+    if isinstance(df.columns, pd.MultiIndex):
+      df.columns = df.columns.get_level_values(0)
+    df.columns = [str(c).lower() for c in df.columns]
+    df.dropna(inplace=True)
+    return df
+  except Exception as e:
+    st.error(f"डेटा लोड करने में त्रुटि: {e}")
+    return pd.DataFrame()
+
+
+# ==========================================
+# 2. BACKTEST & ICT TRADING ENGINE
+# ==========================================
+class SimpleICTBacktester:
+
+  def __init__(self, risk_per_trade=0.01):
+    self.risk_per_trade = risk_per_trade
+
+  def run_backtest(self, df):
+    """पिछले डेटा पर ICT (BOS/CHoCH + Discount/Premium + ATR SL/TP) का बैकटेस्ट करता है
+
+    और केवल संख्या (Count) में परिणाम देता है।
+    """
+    data = df.copy()
+
+    # इंडिकेटर्स और स्विंग लेवल्स की गणना
+    tr = np.maximum(
+        data["high"] - data["low"],
+        np.maximum(
+            abs(data["high"] - data["close"].shift(1)),
+            abs(data["low"] - data["close"].shift(1)),
+        ),
+    )
+    data["atr"] = tr.rolling(14).mean()
+    data["swing_high"] = data["high"].rolling(20).max().shift(1)
+    data["swing_low"] = data["low"].rolling(20).min().shift(1)
+
+    total_trades = 0
+    target_hits = 0
+    sl_hits = 0
+    trade_logs = []
+
+    in_trade = False
+    trade_type = None
+    entry_price = 0.0
+    sl_price = 0.0
+    tp_price = 0.0
+    entry_date = None
+
+    # कैंडल-दर-कैंडल सिमुलेशन
+    for i in range(25, len(data)):
+      row = data.iloc[i]
+      prev_row = data.iloc[i - 1]
+      curr_date = data.index[i].strftime("%Y-%m-%d")
+
+      high = float(row["high"])
+      low = float(row["low"])
+      close = float(row["close"])
+      atr = float(row["atr"]) if not np.isnan(row["atr"]) else 1.0
+      sh = float(row["swing_high"])
+      sl_lvl = float(row["swing_low"])
+
+      # यदि ट्रेड चल रहा है, तो चेक करें कि Target हिट हुआ या SL
+      if in_trade:
+        if trade_type == "BUY":
+          if low <= sl_price:
+            sl_hits += 1
+            in_trade = False
+            trade_logs.append({
+                "Entry Date": entry_date,
+                "Exit Date": curr_date,
+                "Type": "BUY",
+                "Entry": round(entry_price, 2),
+                "Exit": round(sl_price, 2),
+                "Result": "SL HIT ❌",
+            })
+          elif high >= tp_price:
+            target_hits += 1
+            in_trade = False
+            trade_logs.append({
+                "Entry Date": entry_date,
+                "Exit Date": curr_date,
+                "Type": "BUY",
+                "Entry": round(entry_price, 2),
+                "Exit": round(tp_price, 2),
+                "Result": "TARGET HIT ✅",
+            })
+        elif trade_type == "SELL":
+          if high >= sl_price:
+            sl_hits += 1
+            in_trade = False
+            trade_logs.append({
+                "Entry Date": entry_date,
+                "Exit Date": curr_date,
+                "Type": "SELL",
+                "Entry": round(entry_price, 2),
+                "Exit": round(sl_price, 2),
+                "Result": "SL HIT ❌",
+            })
+          elif low <= tp_price:
+            target_hits += 1
+            in_trade = False
+            trade_logs.append({
+                "Entry Date": entry_date,
+                "Exit Date": curr_date,
+                "Type": "SELL",
+                "Entry": round(entry_price, 2),
+                "Exit": round(tp_price, 2),
+                "Result": "TARGET HIT ✅",
+            })
+        continue
+
+      # नया ट्रेड सेटअप खोजें (ICT Market Structure Shift + FVG/Momentum)
+      sl_dist = max(atr * 1.5, 0.5)
+
+      # Bullish Setup (Break of Structure ऊपर की तरफ)
+      if close > sh and float(prev_row["close"]) <= sh:
+        in_trade = True
+        trade_type = "BUY"
+        total_trades += 1
+        entry_price = close
+        sl_price = entry_price - sl_dist
+        tp_price = entry_price + (sl_dist * 2.0)  # 1:2 Risk-Reward
+        entry_date = curr_date
+
+      # Bearish Setup (Break of Structure नीचे की तरफ)
+      elif close < sl_lvl and float(prev_row["close"]) >= sl_lvl:
+        in_trade = True
+        trade_type = "SELL"
+        total_trades += 1
+        entry_price = close
+        sl_price = entry_price + sl_dist
+        tp_price = entry_price - (sl_dist * 2.0)  # 1:2 Risk-Reward
+        entry_date = curr_date
+
+    # अंतिम कैंडल के आधार पर वर्तमान लाइव सिग्नल
+    last_close = float(data["close"].iloc[-1])
+    last_sh = float(data["swing_high"].iloc[-1])
+    last_sl = float(data["swing_low"].iloc[-1])
+    eq = (last_sh + last_sl) / 2
+
+    if last_close > last_sh:
+      live_signal = "BUY / LONG"
+    elif last_close < last_sl:
+      live_signal = "SELL / SHORT"
+    else:
+      live_signal = "WAIT (प्रतीक्षा करें)"
+
+    zone = "DISCOUNT (सस्ता ज़ोन)" if last_close < eq else "PREMIUM (महंगा ज़ोन)"
+
     return {
-        "Delta": 0.0,
-        "Gamma": 0.0,
-        "Theta": 0.0,
-        "Vega": 0.0,
-        "IV": round(sigma * 100, 2),
+        "total_trades": total_trades,
+        "target_hits": target_hits,
+        "sl_hits": sl_hits,
+        "open_trades": 1 if in_trade else 0,
+        "live_signal": live_signal,
+        "current_price": round(last_close, 2),
+        "zone": zone,
+        "logs": pd.DataFrame(trade_logs),
     }
 
-  d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * np.sqrt(T))
-  d2 = d1 - sigma * np.sqrt(T)
 
-  if option_type == "call":
-    delta = norm.cdf(d1)
-    theta = (
-        -(S * norm.pdf(d1) * sigma) / (2 * np.sqrt(T))
-        - r * K * np.exp(-r * T) * norm.cdf(d2)
-    ) / 365
+# ==========================================
+# 3. SIMPLE STREAMLIT UI & RUN BUTTON
+# ==========================================
+st.title("📊 Simple ICT Backtest & Trading Dashboard")
+
+# साइडबार में साफ़ इनपुट विकल्प
+with st.sidebar:
+  st.header("⚙️ सेटिंग्स चुनें")
+  market = st.selectbox("मार्केट", ["Indian Stocks (NSE)", "Crypto"])
+  if market == "Indian Stocks (NSE)":
+    symbol = st.text_input("सिंबल डालें (जैसे RELIANCE.NS, ^NSEI)", "RELIANCE.NS")
   else:
-    delta = norm.cdf(d1) - 1
-    theta = (
-        -(S * norm.pdf(d1) * sigma) / (2 * np.sqrt(T))
-        + r * K * np.exp(-r * T) * norm.cdf(-d2)
-    ) / 365
+    symbol = st.text_input("सिंबल डालें (जैसे BTC-USD, ETH-USD)", "BTC-USD")
 
-  gamma = norm.pdf(d1) / (S * sigma * np.sqrt(T))
-  vega = (S * norm.pdf(d1) * np.sqrt(T)) / 365
-  vega = (S * norm.pdf(d1) * np.sqrt(T)) / 100
-  return {
-      "Delta": round(delta, 3),
-      "Gamma": round(gamma, 5),
-      "Theta": round(theta, 2),
-      "Vega": round(vega, 2),
-      "IV": round(sigma * 100, 2),
-  }
+  period = st.selectbox("कितने साल का डेटा", ["10y", "5y", "2y", "1y"], index=0)
+  candles_per_page = st.slider("चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
 
-
-# संस्थागत, स्मार्ट मनी और ICT विश्लेषण
-def analyze_institutional_flow(df):
-  df = df.copy()
-  # बड़े प्लेयर्स की वॉल्यूम स्पाइक (टिक-दर-टिक ट्रैकिंग)
-  df["Avg_Vol"] = df["Volume"].rolling(window=20).mean()
-  df["Big_Player_Activity"] = df["Volume"] > (df["Avg_Vol"] * 1.5)
-
-  # लिक्विडिटी ट्रैप (Retail SL Hunting)
-  df["Prev_High"] = df["High"].shift(1)
-  df["Prev_Low"] = df["Low"].shift(1)
-  df["Bull_Trap"] = (df["High"] > df["Prev_High"]) & (
-      df["Close"] < df["Prev_High"]
-  )
-  df["Bear_Trap"] = (df["Low"] < df["Prev_Low"]) & (
-      df["Close"] > df["Prev_Low"]
-  )
-
-  # ऑर्डर फ्लो और खरीद/बिक्री दबाव
-  candle_range = (df["High"] - df["Low"]).replace(0, np.nan)
-  df["Buy_Pressure"] = (
-      ((df["Close"] - df["Low"]) / candle_range).fillna(0.5) * 100
-  )
-
-  # ICT Fair Value Gap (FVG)
-  df["Bullish_FVG"] = df["Low"] > df["High"].shift(2)
-  df["Bearish_FVG"] = df["High"] < df["Low"].shift(2)
-  return df
-
-
-# 21 एआई मॉडल्स कंसेंसस (समेकित वोटिंग)
-def get_21_model_consensus(df_slice):
-  bullish_score = 0
-  bearish_score = 0
-  total_models = 21
-
-  if df_slice["Bull_Trap"].iloc[-1]:
-    bearish_score += 5
-  if df_slice["Bear_Trap"].iloc[-1]:
-    bullish_score += 5
-
-  if df_slice["Buy_Pressure"].iloc[-1] > 60:
-    bullish_score += 8
-  elif df_slice["Buy_Pressure"].iloc[-1] < 40:
-    bearish_score += 8
-
-  if df_slice["Bullish_FVG"].iloc[-1]:
-    bullish_score += 5
-  if df_slice["Bearish_FVG"].iloc[-1]:
-    bearish_score += 5
-
-  if df_slice["Big_Player_Activity"].iloc[-1]:
-    if bullish_score >= bearish_score:
-      bullish_score += 3
-    else:
-      bearish_score += 3
-
-  net_score = max(bullish_score, bearish_score)
-  consensus_pct = min(100, int((net_score / total_models) * 100))
-  if bullish_score > bearish_score:
-    dir_str = "Bullish (तेजी)"
-  elif bearish_score > bullish_score:
-    dir_str = "Bearish (मंदी)"
-  else:
-    dir_str = "Neutral (तटस्थ)"
-  return dir_str, consensus_pct
-
-
-# 50,000 मोंटे कार्लो सिमुलेशन
-def run_monte_carlo_50k(prices, iterations=50000, horizon=5):
-  returns = prices.pct_change().dropna()
-  if len(returns) < 2:
-    return 0.50
-  mean_ret = returns.mean()
-  vol = returns.std()
-  last_price = prices.iloc[-1]
-
-  daily_returns = np.random.normal(mean_ret, vol, (horizon, iterations))
-  end_prices = last_price * np.cumprod(1 + daily_returns, axis=0)[-1]
-  prob_up = np.mean(end_prices > last_price)
-  return prob_up
-
-
-# --- UI Setup ---
-st.title("📊 संस्थागत AI ट्रेडिंग व ऑप्शन ग्रीक्स डैशबोर्ड")
-st.sidebar.subheader("📌 मार्केट और डेटा चयन")
-
-selected_index = st.sidebar.selectbox(
-    "इंडेक्स चुनें:", list(INDICES.keys())
-)
-ticker = INDICES[selected_index]
-
-timeframe = st.sidebar.selectbox(
-    "बैकटेस्ट डेटा अवधि:",
-    ["1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "max"],
-    index=5,
+# मुख्य स्क्रीन पर बड़ा RUN बटन
+run_clicked = st.button(
+    "🚀 Run Backtest & Analysis", type="primary", use_container_width=True
 )
 
-vote_threshold = st.sidebar.slider("21-मॉडल वोट सीमा (%)", 50, 100, 80)
+# सेशन स्टेट का उपयोग ताकि पेज बदलने पर डेटा गायब न हो
+if run_clicked:
+  st.session_state["run_active"] = True
 
-# मैन्युअल रन बटन
-run_analysis = st.sidebar.button("▶ रन विश्लेषण (Run Analysis)")
+if st.session_state.get("run_active", False):
+  with st.spinner("डेटा लोड हो रहा है और बैकटेस्ट चल रहा है..."):
+    df = fetch_historical_data(symbol, period=period, interval="1d")
 
-if run_analysis:
-  with st.spinner("डेटा लोड और विश्लेषण हो रहा है..."):
-    data = yf.download(ticker, period=timeframe, interval="1d", progress=False)
+  if not df.empty and len(df) > 30:
+    engine = SimpleICTBacktester()
+    result = engine.run_backtest(df)
 
-    if data.empty:
-      st.error("डेटा उपलब्ध नहीं है। कृपया दूसरा विकल्प चुनें।")
-    else:
-      if isinstance(data.columns, pd.MultiIndex):
-        data.columns = data.columns.get_level_values(0)
-      data = data.dropna()
-      data = analyze_institutional_flow(data)
+    st.success(f"✅ {symbol} ({period}) का बैकटेस्ट पूरा हुआ!")
 
-      latest = data.iloc[-1]
-      current_price = float(latest["Close"])
+    # ==========================================
+    # मुख्य बैकटेस्ट संख्या (केवल संख्या - बिना परसेंटेज)
+    # ==========================================
+    st.subheader("🔢 बैकटेस्ट परिणाम (कुल संख्या)")
+    col1, col2, col3, col4 = st.columns(4)
 
-      # ग्रीक्स गणना
-      hist_vol = (
-          float(data["Close"].pct_change().std() * np.sqrt(252))
-          if len(data) > 1
-          else 0.18
+    col1.metric(
+        label="कुल ट्रेड की संख्या (Total Trades)", value=result["total_trades"]
+    )
+    col2.metric(
+        label="टारगेट हिट संख्या (Target Hit)", value=result["target_hits"]
+    )
+    col3.metric(label="SL हिट संख्या (Stop Loss Hit)", value=result["sl_hits"])
+    col4.metric(
+        label="वर्तमान सिग्नल (Current Signal)", value=result["live_signal"]
+    )
+
+    st.divider()
+
+    # ==========================================
+    # चार्ट (Pagination के साथ ताकि 10 साल का डेटा तेज़ चले)
+    # ==========================================
+    st.subheader(f"📈 प्राइस चार्ट ({period} हिस्टोरिकल डेटा)")
+    total_pages = max(1, (len(df) - 1) // candles_per_page + 1)
+    page = st.number_input(
+        f"चार्ट पेज चुनें (1 से {total_pages} तक - {total_pages} सबसे नया है):",
+        min_value=1,
+        max_value=total_pages,
+        value=total_pages,
+    )
+
+    start_idx = (page - 1) * candles_per_page
+    end_idx = min(start_idx + candles_per_page, len(df))
+    page_df = df.iloc[start_idx:end_idx]
+
+    fig = go.Figure(
+        data=[
+            go.Candlestick(
+                x=page_df.index,
+                open=page_df["open"],
+                high=page_df["high"],
+                low=page_df["low"],
+                close=page_df["close"],
+                name=symbol,
+            )
+        ]
+    )
+    fig.update_layout(
+        xaxis_rangeslider_visible=False,
+        height=480,
+        template="plotly_dark",
+        title=(
+            f"{symbol} चार्ट (पेज {page}/{total_pages} :"
+            f" {page_df.index[0].strftime('%Y-%m-%d')} से"
+            f" {page_df.index[-1].strftime('%Y-%m-%d')})"
+        ),
+    )
+    st.plotly_chart(fig, use_container_width=True)
+
+    # ==========================================
+    # सभी ट्रेड्स की सरल सूची (Trade Log Table)
+    # ==========================================
+    if not result["logs"].empty:
+      st.subheader("📋 सभी ट्रेड्स का विवरण (Trade History)")
+      st.dataframe(
+          result["logs"].iloc[::-1], use_container_width=True, hide_index=True
       )
-      greeks = calculate_option_greeks(
-          S=current_price,
-          K=round(current_price, -2),
-          T=7 / 365,
-          r=0.07,
-          sigma=hist_vol,
-      )
-
-      # 21-मॉडल और 50,000 सिमुलेशन
-      model_dir, consensus_score = get_21_model_consensus(data)
-      prob_up = run_monte_carlo_50k(data["Close"])
-
-      # लाइव ग्रीक्स डिस्प्ले
-      st.subheader(f"⚡ लाइव ऑप्शन ग्रीक्स ({selected_index})")
-      g1, g2, g3, g4, g5, g6 = st.columns(6)
-      g1.metric("वर्तमान भाव", f"{current_price:,.2f}")
-      g2.metric("IV (%)", f"{greeks['IV']}%")
-      g3.metric("Delta", f"{greeks['Delta']}")
-      g4.metric("Gamma", f"{greeks['Gamma']}")
-      g5.metric("Theta", f"{greeks['Theta']}")
-      g6.metric("Vega", f"{greeks['Vega']}")
-
-      st.write("---")
-
-      # बड़े प्लेयर्स की ट्रैकिंग
-      st.subheader("🏦 संस्थागत और बड़े प्लेयर्स ट्रैकिंग")
-      p1, p2, p3 = st.columns(3)
-      with p1:
-        if latest["Big_Player_Activity"]:
-          st.success("🟢 बड़े प्लेयर्स सक्रिय: वॉल्यूम स्पाइक डिटेक्टेड")
-        else:
-          st.info("⚪ सामान्य गतिविधि")
-      with p2:
-        if latest["Bull_Trap"]:
-          st.warning("⚠️ बुल ट्रैप (ऊपर SL हंटिंग)")
-        elif latest["Bear_Trap"]:
-          st.success("🎯 बियर ट्रैप (नीचे लिक्विडिटी स्वीप)")
-        else:
-          st.info("🛡️ कोई लिक्विडिटी ट्रैप नहीं")
-      with p3:
-        buy_p = round(float(latest["Buy_Pressure"]), 1)
-        st.write(f"**ऑर्डर फ्लो खरीद दबाव:** {buy_p}%")
-        st.progress(int(buy_p))
-
-      st.write("---")
-
-      # बैकटेस्ट प्रदर्शन रिपोर्ट (हिंदी डैशबोर्ड)
-      st.subheader("📈 प्रदर्शन और हिंदी डैशबोर्ड")
-      data["Signal"] = np.where(
-          data["Buy_Pressure"] > 60,
-          1,
-          np.where(data["Buy_Pressure"] < 40, -1, 0),
-      )
-      data["Next_Ret"] = data["Close"].pct_change().shift(-1)
-      trades = data[data["Signal"] != 0].dropna(subset=["Next_Ret"]).copy()
-      trades["Result"] = np.where(
-          (trades["Signal"] * trades["Next_Ret"]) > 0, "Target Hit", "SL Hit"
-      )
-
-      last_date = (
-          trades.index[-1] if not trades.empty else pd.Timestamp.now()
-      )
-      year_trades = trades.loc[
-          trades.index >= (last_date - pd.Timedelta(days=365))
-      ]
-      month_trades = trades.loc[
-          trades.index >= (last_date - pd.Timedelta(days=30))
-      ]
-      day_trades = trades.tail(1)
-
-      def get_summary(sub_df):
-        total = len(sub_df)
-        hits = int((sub_df["Result"] == "Target Hit").sum())
-        sl = int((sub_df["Result"] == "SL Hit").sum())
-        win_pct = round((hits / total) * 100, 1) if total > 0 else 0.0
-        sl_pct = round((sl / total) * 100, 1) if total > 0 else 0.0
-        return total, win_pct, sl_pct
-
-      y_tot, y_win, _ = get_summary(year_trades)
-      m_tot, m_win, _ = get_summary(month_trades)
-      d_tot, _, d_sl = get_summary(day_trades)
-
-      col1, col2, col3 = st.columns(3)
-      col1.metric("कुल वार्षिक ट्रेड", f"{y_tot}", f"जीत: {y_win}%")
-      col2.metric("मासिक जीत प्रतिशत", f"{m_win}%", f"ट्रेड: {m_tot}")
-      col3.metric("दैनिक एसएल हिट", f"{d_sl}%", f"आज: {d_tot}")
-
-      st.write("---")
-
-      # चार्ट
-      fig = go.Figure(
-          data=[
-              go.Candlestick(
-                  x=data.index,
-                  open=data["Open"],
-                  high=data["High"],
-                  low=data["Low"],
-                  close=data["Close"],
-                  name="प्राइस",
-              )
-          ]
-      )
-      fig.update_layout(
-          title=f"{selected_index} - प्राइस एक्शन चार्ट",
-          xaxis_title="तारीख",
-          yaxis_title="भाव",
-          xaxis_rangeslider_visible=False,
-          height=450,
-      )
-      st.plotly_chart(fig, use_container_width=True)
+  else:
+    st.error(
+        "डेटा नहीं मिल सका। कृपया सही सिंबल डालें (जैसे RELIANCE.NS, ^NSEI, या"
+        " BTC-USD)।"
+    )
 else:
   st.info(
-      "👈 कृपया बाईं तरफ से इंडेक्स और समय सीमा चुनें, फिर 'रन विश्लेषण'"
-      " बटन पर क्लिक करें।"
+      "ऊपर दिया गया **'🚀 Run Backtest & Analysis'** बटन दबाएं ताकि बैकटेस्ट शुरू हो"
+      " सके।"
   )
