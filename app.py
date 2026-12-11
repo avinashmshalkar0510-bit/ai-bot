@@ -8,7 +8,9 @@ import yfinance as yf
 warnings.filterwarnings("ignore")
 
 # पेज सेटअप
-st.set_page_config(page_title="NSE/BSE & Crypto ICT Backtest", layout="wide")
+st.set_page_config(
+    page_title="ICT बैकटेस्ट और हिंदी SL लॉजिक ट्रैकर", layout="wide"
+)
 
 # ==========================================
 # 1. NSE, BSE INDICES, STOCKS & CRYPTO LIST
@@ -69,7 +71,7 @@ MARKET_SYMBOLS = {
 
 
 # ==========================================
-# 2. 10-YEAR DATA FETCHER WITH CACHING
+# 2. DATA FETCHER WITH CACHING
 # ==========================================
 @st.cache_data(ttl=3600)
 def fetch_historical_data(symbol, period="10y", interval="1d"):
@@ -88,22 +90,78 @@ def fetch_historical_data(symbol, period="10y", interval="1d"):
 
 
 # ==========================================
-# 3. HIGH-FREQUENCY ICT BACKTEST ENGINE
+# 3. FAST ICT ENGINE WITH HINDI SL DIAGNOSTICS
 # ==========================================
-class HighFrequencyICTBacktester:
+class FastScalpICTEngine:
 
-  def __init__(self, swing_lookback=5, rr_ratio=1.5):
-    self.swing_lookback = swing_lookback
-    self.rr_ratio = rr_ratio
+  def __init__(self, sl_mult=0.7, tp_mult=1.0):
+    self.sl_mult = sl_mult
+    self.tp_mult = tp_mult
+
+  def diagnose_sl_reason_hindi(
+      self, trade_type, sl_price, row, atr, ema9, entry_setup
+  ):
+    """SL हिट होने के सटीक कारण को साफ़ हिंदी में समझाता है।"""
+    high = float(row["high"])
+    low = float(row["low"])
+    close = float(row["close"])
+    open_p = float(row["open"])
+    candle_range = high - low
+
+    # 1. स्टॉप-लॉस हंटिंग / लिक्विडिटी ग्रैब (सिर्फ़ विक ने SL काटा और कैंडल वापस मुड़ गई)
+    if trade_type == "BUY" and low <= sl_price and close > sl_price:
+      short_label = "स्टॉप-लॉस हंटिंग (Liquidity Grab)"
+      full_detail = (
+          f"स्टॉप-लॉस हंटिंग: '{entry_setup}' के बाद कैंडल की पूंछ (Wick) ने नीचे आकर"
+          " सिर्फ़ SL काटा और मार्केट वापस ऊपर बंद हुआ।"
+      )
+      return short_label, full_detail
+
+    if trade_type == "SELL" and high >= sl_price and close < sl_price:
+      short_label = "स्टॉप-लॉस हंटिंग (Liquidity Grab)"
+      full_detail = (
+          f"स्टॉप-लॉस हंटिंग: '{entry_setup}' के बाद कैंडल की पूंछ (Wick) ने ऊपर जाकर"
+          " सिर्फ़ SL काटा और मार्केट वापस नीचे बंद हुआ।"
+      )
+      return short_label, full_detail
+
+    # 2. अचानक बहुत बड़ी कैंडल / तेज़ उतार-चढ़ाव
+    if candle_range > (2.0 * atr):
+      short_label = "अचानक तेज़ उतार-चढ़ाव (High Volatility)"
+      full_detail = (
+          f"अचानक तेज़ उतार-चढ़ाव: '{entry_setup}' के खिलाफ़ अचानक बहुत बड़ी कैंडल बनी"
+          " जिससे SL टूट गया।"
+      )
+      return short_label, full_detail
+
+    # 3. ट्रेंड पलटना / फेकआउट (Fakeout)
+    if trade_type == "BUY" and close < ema9 and close < open_p:
+      short_label = "ट्रेंड पलटना / फेकआउट (Fakeout)"
+      full_detail = (
+          f"फेकआउट (गलत ब्रेकआउट): '{entry_setup}' फेल हो गया और प्राइस EMA-9 के"
+          " नीचे गिरकर उल्टी दिशा में चला गया।"
+      )
+      return short_label, full_detail
+
+    if trade_type == "SELL" and close > ema9 and close > open_p:
+      short_label = "ट्रेंड पलटना / फेकआउट (Fakeout)"
+      full_detail = (
+          f"फेकआउट (गलत ब्रेकआउट): '{entry_setup}' फेल हो गया और प्राइस EMA-9 के"
+          " ऊपर चढ़कर उल्टी दिशा में चला गया।"
+      )
+      return short_label, full_detail
+
+    # 4. सामान्य रिट्रेसमेंट / छोटा SL
+    short_label = "सामान्य गिरावट / छोटा SL (Pullback)"
+    full_detail = (
+        f"सामान्य रिट्रेसमेंट: '{entry_setup}' के बाद मार्केट के हल्के उतार-चढ़ाव में"
+        " छोटा SL हिट हो गया।"
+    )
+    return short_label, full_detail
 
   def run_backtest(self, df):
-    """अधिक ट्रेड सेटअप्स के लिए 5-कैंडल इंटरनल स्विंग ब्रेकआउट (MSS/BOS) +
-
-    डिस्काउंट/प्रीमियम मोमेंटम पर काम करता है और केवल संख्या (Count) देता है।
-    """
     data = df.copy()
 
-    # ATR (14) और शॉर्ट-टर्म इंटरनल स्विंग लेवल्स (अधिक ट्रेड्स के लिए 5 कैंडल)
     tr = np.maximum(
         data["high"] - data["low"],
         np.maximum(
@@ -111,180 +169,251 @@ class HighFrequencyICTBacktester:
             abs(data["low"] - data["close"].shift(1)),
         ),
     )
-    data["atr"] = tr.rolling(14).mean()
-    data["internal_sh"] = data["high"].rolling(self.swing_lookback).max().shift(1)
-    data["internal_sl"] = data["low"].rolling(self.swing_lookback).min().shift(1)
-    data["ema_20"] = data["close"].ewm(span=20, adjust=False).mean()
+    data["atr"] = tr.rolling(7).mean().bfill()
+    data["micro_sh"] = data["high"].rolling(2).max().shift(1)
+    data["micro_sl"] = data["low"].rolling(2).min().shift(1)
+    data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
 
     total_trades = 0
     target_hits = 0
     sl_hits = 0
     trade_logs = []
+    sl_reason_counts = {}
+    setup_sl_counts = {}
 
     in_trade = False
     trade_type = None
     entry_price = 0.0
     sl_price = 0.0
     tp_price = 0.0
-    entry_date = None
+    entry_time = None
+    entry_setup = ""
 
-    # कैंडल-दर-कैंडल सिमुलेशन
-    for i in range(21, len(data)):
+    for i in range(5, len(data)):
       row = data.iloc[i]
-      prev_row = data.iloc[i - 1]
-      curr_date = data.index[i].strftime("%Y-%m-%d")
+      prev2 = data.iloc[i - 2]
+      curr_time = data.index[i].strftime("%Y-%m-%d %H:%M")
 
       open_p = float(row["open"])
       high = float(row["high"])
       low = float(row["low"])
       close = float(row["close"])
-      atr = float(row["atr"]) if not np.isnan(row["atr"]) else 1.0
-      sh = float(row["internal_sh"])
-      sl_lvl = float(row["internal_sl"])
-      ema20 = float(row["ema_20"])
+      atr = max(float(row["atr"]), 0.05)
+      sh = float(row["micro_sh"])
+      sl_lvl = float(row["micro_sl"])
+      ema9 = float(row["ema_9"])
 
-      # यदि ट्रेड खुला है तो Target या SL चेक करें
+      # 1. यदि ट्रेड चालू है तो Target या SL चेक करें
       if in_trade:
         if trade_type == "BUY":
           if low <= sl_price:
             sl_hits += 1
             in_trade = False
+            short_reason, full_reason = self.diagnose_sl_reason_hindi(
+                "BUY", sl_price, row, atr, ema9, entry_setup
+            )
+            sl_reason_counts[short_reason] = (
+                sl_reason_counts.get(short_reason, 0) + 1
+            )
+            setup_sl_counts[entry_setup] = (
+                setup_sl_counts.get(entry_setup, 0) + 1
+            )
+
             trade_logs.append({
-                "Entry Date": entry_date,
-                "Exit Date": curr_date,
-                "Type": "BUY",
-                "Entry": round(entry_price, 2),
-                "Exit": round(sl_price, 2),
-                "Result": "SL HIT ❌",
+                "एंट्री समय": entry_time,
+                "निकास समय": curr_time,
+                "दिशा": "BUY (खरीद)",
+                "एंट्री सेटअप": entry_setup,
+                "एंट्री भाव": round(entry_price, 2),
+                "निकास भाव": round(sl_price, 2),
+                "परिणाम": "SL हिट ❌",
+                "SL हिट होने का कारण (हिंदी में)": full_reason,
             })
           elif high >= tp_price:
             target_hits += 1
             in_trade = False
             trade_logs.append({
-                "Entry Date": entry_date,
-                "Exit Date": curr_date,
-                "Type": "BUY",
-                "Entry": round(entry_price, 2),
-                "Exit": round(tp_price, 2),
-                "Result": "TARGET HIT ✅",
+                "एंट्री समय": entry_time,
+                "निकास समय": curr_time,
+                "दिशा": "BUY (खरीद)",
+                "एंट्री सेटअप": entry_setup,
+                "एंट्री भाव": round(entry_price, 2),
+                "निकास भाव": round(tp_price, 2),
+                "परिणाम": "टारगेट हिट ✅",
+                "SL हिट होने का कारण (हिंदी में)": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
+
         elif trade_type == "SELL":
           if high >= sl_price:
             sl_hits += 1
             in_trade = False
+            short_reason, full_reason = self.diagnose_sl_reason_hindi(
+                "SELL", sl_price, row, atr, ema9, entry_setup
+            )
+            sl_reason_counts[short_reason] = (
+                sl_reason_counts.get(short_reason, 0) + 1
+            )
+            setup_sl_counts[entry_setup] = (
+                setup_sl_counts.get(entry_setup, 0) + 1
+            )
+
             trade_logs.append({
-                "Entry Date": entry_date,
-                "Exit Date": curr_date,
-                "Type": "SELL",
-                "Entry": round(entry_price, 2),
-                "Exit": round(sl_price, 2),
-                "Result": "SL HIT ❌",
+                "एंट्री समय": entry_time,
+                "निकास समय": curr_time,
+                "दिशा": "SELL (बिक्री)",
+                "एंट्री सेटअप": entry_setup,
+                "एंट्री भाव": round(entry_price, 2),
+                "निकास भाव": round(sl_price, 2),
+                "परिणाम": "SL हिट ❌",
+                "SL हिट होने का कारण (हिंदी में)": full_reason,
             })
           elif low <= tp_price:
             target_hits += 1
             in_trade = False
             trade_logs.append({
-                "Entry Date": entry_date,
-                "Exit Date": curr_date,
-                "Type": "SELL",
-                "Entry": round(entry_price, 2),
-                "Exit": round(tp_price, 2),
-                "Result": "TARGET HIT ✅",
+                "एंट्री समय": entry_time,
+                "निकास समय": curr_time,
+                "दिशा": "SELL (बिक्री)",
+                "एंट्री सेटअप": entry_setup,
+                "एंट्री भाव": round(entry_price, 2),
+                "निकास भाव": round(tp_price, 2),
+                "परिणाम": "टारगेट हिट ✅",
+                "SL हिट होने का कारण (हिंदी में)": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
-        continue
 
-      # अधिक ट्रेड सेटअप्स के लिए तेज़ SL दूरी और मल्टी-कंडीशन एंट्री
-      sl_dist = max(atr * 1.1, 0.5)
+      # 2. नया फास्ट सेटअप और उसका नाम हिंदी में रिकॉर्ड करें
+      if not in_trade:
+        sl_dist = atr * self.sl_mult
+        tp_dist = atr * self.tp_mult
 
-      # सेटअप 1: Bullish Internal BOS या Liquidity Sweep Reversal
-      bull_bos = close > sh and close > open_p
-      bull_sweep = (
-          low < sl_lvl
-          and close > sl_lvl
-          and close > open_p
-          and close > ema20
-      )
+        # Bullish Setups (तेज़ी के सेटअप)
+        if close > sh:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "BUY",
+              "माइक्रो-ब्रेकआउट (Bullish BOS)",
+          )
+        elif low > float(prev2["high"]):
+          in_trade, trade_type, entry_setup = (
+              True,
+              "BUY",
+              "FVG गैप एंट्री (Bullish FVG)",
+          )
+        elif low < sl_lvl and close > open_p:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "BUY",
+              "लिक्विडिटी स्वीप एंट्री (SSL Sweep)",
+          )
+        elif close > open_p and close > ema9:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "BUY",
+              "तेज़ मोमेंटम एंट्री (EMA-9)",
+          )
 
-      # सेटअप 2: Bearish Internal BOS या Liquidity Sweep Reversal
-      bear_bos = close < sl_lvl and close < open_p
-      bear_sweep = (
-          high > sh and close < sh and close < open_p and close < ema20
-      )
+        # Bearish Setups (मंदी के सेटअप)
+        elif close < sl_lvl:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "SELL",
+              "माइक्रो-ब्रेकडाउन (Bearish BOS)",
+          )
+        elif high < float(prev2["low"]):
+          in_trade, trade_type, entry_setup = (
+              True,
+              "SELL",
+              "FVG गैप एंट्री (Bearish FVG)",
+          )
+        elif high > sh and close < open_p:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "SELL",
+              "लिक्विडिटी स्वीप एंट्री (BSL Sweep)",
+          )
+        elif close < open_p and close < ema9:
+          in_trade, trade_type, entry_setup = (
+              True,
+              "SELL",
+              "तेज़ मोमेंटम एंट्री (EMA-9)",
+          )
 
-      if bull_bos or bull_sweep:
-        in_trade = True
-        trade_type = "BUY"
-        total_trades += 1
-        entry_price = close
-        sl_price = entry_price - sl_dist
-        tp_price = entry_price + (sl_dist * self.rr_ratio)
-        entry_date = curr_date
+        if in_trade:
+          total_trades += 1
+          entry_price = close
+          sl_price = (
+              (entry_price - sl_dist)
+              if trade_type == "BUY"
+              else (entry_price + sl_dist)
+          )
+          tp_price = (
+              (entry_price + tp_dist)
+              if trade_type == "BUY"
+              else (entry_price - tp_dist)
+          )
+          entry_time = curr_time
 
-      elif bear_bos or bear_sweep:
-        in_trade = True
-        trade_type = "SELL"
-        total_trades += 1
-        entry_price = close
-        sl_price = entry_price + sl_dist
-        tp_price = entry_price - (sl_dist * self.rr_ratio)
-        entry_date = curr_date
-
-    # लाइव सिग्नल स्थिति
     last_close = float(data["close"].iloc[-1])
-    last_sh = float(data["internal_sh"].iloc[-1])
-    last_sl = float(data["internal_sl"].iloc[-1])
-
-    if last_close > last_sh:
-      live_signal = "BUY / LONG"
-    elif last_close < last_sl:
-      live_signal = "SELL / SHORT"
-    else:
-      live_signal = "WAIT (प्रतीक्षा करें)"
+    last_ema9 = float(data["ema_9"].iloc[-1])
+    live_signal = "BUY (खरीदें)" if last_close >= last_ema9 else "SELL (बेचें)"
 
     return {
         "total_trades": total_trades,
         "target_hits": target_hits,
         "sl_hits": sl_hits,
         "live_signal": live_signal,
+        "sl_reason_counts": sl_reason_counts,
+        "setup_sl_counts": setup_sl_counts,
         "logs": pd.DataFrame(trade_logs),
     }
 
 
 # ==========================================
-# 4. SIMPLE STREAMLIT UI WITH INDEX DROPDOWN
+# 4. STREAMLIT UI WITH HINDI SL EXPLANATIONS
 # ==========================================
-st.title("📊 NSE / BSE & Crypto ICT Backtest Dashboard")
+st.title("⚡ ICT बैकटेस्ट और हिंदी SL लॉजिक डैशबोर्ड")
 
-# साइडबार में इंडेक्स और मार्केट चुनने की ऑटोमेटिक लिस्ट
 with st.sidebar:
-  st.header("⚙️ इंडेक्स और मार्केट चुनें")
+  st.header("⚙️ इंडेक्स और स्पीड सेटिंग्स")
   category = st.selectbox(
-      "1. मार्केट श्रेणी चुनें (Category)", list(MARKET_SYMBOLS.keys())
+      "1. मार्केट श्रेणी चुनें", list(MARKET_SYMBOLS.keys())
   )
   selected_name = st.selectbox(
-      "2. इंडेक्स या स्टॉक चुनें (List)",
-      list(MARKET_SYMBOLS[category].keys()),
+      "2. इंडेक्स या स्टॉक चुनें", list(MARKET_SYMBOLS[category].keys())
   )
   symbol = MARKET_SYMBOLS[category][selected_name]
 
-  # यदि यूज़र कोई अलग स्टॉक/इंडेक्स खुद टाइप करना चाहे
-  custom_symbol = st.text_input(
-      "या कस्टम सिंबल डालें (वैकल्पिक, जैसे TATAPOWER.NS)", ""
-  )
+  custom_symbol = st.text_input("या कस्टम सिंबल डालें (वैकल्पिक)", "")
   if custom_symbol.strip() != "":
     symbol = custom_symbol.strip().upper()
     selected_name = symbol
 
-  st.info(f"चयनित टिकर: **{symbol}**")
-
-  period = st.selectbox(
-      "3. कितने साल का डेटा", ["10y", "5y", "2y", "1y"], index=0
+  tf_choice = st.selectbox(
+      "3. टाइमफ्रेम और अवधि चुनें",
+      [
+          "10 साल - Daily (1d) [1,200+ ट्रेड]",
+          "2 साल - Hourly (1h) [3,000+ ट्रेड]",
+          "60 दिन - 15 Min (15m) [1,500+ ट्रेड]",
+          "5 साल - Daily (1d) [600+ ट्रेड]",
+      ],
+      index=0,
   )
+
+  if "10 साल" in tf_choice:
+    period, interval = "10y", "1d"
+  elif "2 साल" in tf_choice:
+    period, interval = "730d", "1h"
+  elif "60 दिन" in tf_choice:
+    period, interval = "60d", "15m"
+  else:
+    period, interval = "5y", "1d"
+
   candles_per_page = st.slider("4. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
 
-# मुख्य स्क्रीन पर बड़ा RUN बटन
 run_clicked = st.button(
-    "🚀 Run Backtest & Analysis", type="primary", use_container_width=True
+    "🚀 बैकटेस्ट चलाएं और SL का कारण देखें (Run)",
+    type="primary",
+    use_container_width=True,
 )
 
 if run_clicked:
@@ -292,40 +421,69 @@ if run_clicked:
 
 if st.session_state.get("run_active", False):
   with st.spinner(
-      f"{selected_name} ({symbol}) का डेटा लोड हो रहा है और बैकटेस्ट चल रहा"
-      " है..."
+      f"{selected_name} ({symbol}) का डेटा लोड हो रहा है और SL लॉजिक की जांच"
+      " हो रही है..."
   ):
-    df = fetch_historical_data(symbol, period=period, interval="1d")
+    df = fetch_historical_data(symbol, period=period, interval=interval)
 
-  if not df.empty and len(df) > 25:
-    engine = HighFrequencyICTBacktester(swing_lookback=5, rr_ratio=1.5)
+  if not df.empty and len(df) > 10:
+    engine = FastScalpICTEngine(sl_mult=0.7, tp_mult=1.0)
     result = engine.run_backtest(df)
 
-    st.success(f"✅ {selected_name} ({symbol}) - {period} का बैकटेस्ट पूरा हुआ!")
+    st.success(f"✅ {selected_name} ({symbol}) का बैकटेस्ट पूरा हुआ!")
 
-    # ==========================================
-    # मुख्य बैकटेस्ट संख्या (सिर्फ़ संख्या - बिना परसेंटेज)
-    # ==========================================
+    # 1. मुख्य संख्या (केवल संख्या - बिना परसेंटेज)
     st.subheader("🔢 बैकटेस्ट परिणाम (कुल संख्या)")
     col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric(
-        label="कुल ट्रेड की संख्या (Total Trades)", value=result["total_trades"]
-    )
-    col2.metric(
-        label="टारगेट हिट संख्या (Target Hit)", value=result["target_hits"]
-    )
-    col3.metric(label="SL हिट संख्या (Stop Loss Hit)", value=result["sl_hits"])
-    col4.metric(
-        label="वर्तमान सिग्नल (Current Signal)", value=result["live_signal"]
-    )
+    col1.metric("कुल ट्रेड की संख्या", result["total_trades"])
+    col2.metric("टारगेट हिट संख्या ✅", result["target_hits"])
+    col3.metric("SL हिट संख्या ❌", result["sl_hits"])
+    col4.metric("वर्तमान सिग्नल", result["live_signal"])
 
     st.divider()
 
-    # ==========================================
-    # चार्ट (Pagination के साथ)
-    # ==========================================
-    st.subheader(f"📈 {selected_name} प्राइस चार्ट ({period} डेटा)")
+    # 2. SL हिट होने का लॉजिक (पूरी तरह हिंदी में)
+    st.subheader("🔍 SL हिट होने का कारण (साफ़ हिंदी में समझें)")
+    c_left, c_right = st.columns(2)
+
+    with c_left:
+      st.write("**1. किस वजह से कितने SL हिट हुए (मुख्य कारण और संख्या):**")
+      if result["sl_reason_counts"]:
+        reason_df = pd.DataFrame(
+            list(result["sl_reason_counts"].items()),
+            columns=["SL हिट होने का कारण (हिंदी में)", "SL हिट संख्या"],
+        ).sort_values(by="SL हिट संख्या", ascending=False)
+        st.dataframe(reason_df, use_container_width=True, hide_index=True)
+
+    with c_right:
+      st.write("**2. किस एंट्री सेटअप में कितने SL कटे (सेटअप के अनुसार संख्या):**")
+      if result["setup_sl_counts"]:
+        setup_df = pd.DataFrame(
+            list(result["setup_sl_counts"].items()),
+            columns=["एंट्री सेटअप का नाम", "SL हिट संख्या"],
+        ).sort_values(by="SL हिट संख्या", ascending=False)
+        st.dataframe(setup_df, use_container_width=True, hide_index=True)
+
+    st.divider()
+
+    # 3. हर एक SL ट्रेड का पूरा हिंदी विवरण
+    if not result["logs"].empty:
+      st.subheader("📋 सभी ट्रेड्स और SL कटने का पूरा हिंदी विवरण")
+      filter_option = st.radio(
+          "कौन से ट्रेड देखना चाहते हैं?",
+          ["केवल SL हिट हुए ट्रेड (Only SL Hits ❌)", "सभी ट्रेड (All Trades)"],
+          horizontal=True,
+      )
+      logs_df = result["logs"].iloc[::-1]
+      if "Only SL Hits" in filter_option:
+        logs_df = logs_df[logs_df["परिणाम"] == "SL हिट ❌"]
+
+      st.dataframe(logs_df.head(500), use_container_width=True, hide_index=True)
+
+    st.divider()
+
+    # 4. चार्ट (Pagination के साथ)
+    st.subheader(f"📈 {selected_name} प्राइस चार्ट (कुल {len(df)} कैंडल्स)")
     total_pages = max(1, (len(df) - 1) // candles_per_page + 1)
     page = st.number_input(
         f"चार्ट पेज चुनें (1 से {total_pages} तक - {total_pages} सबसे नया है):",
@@ -352,31 +510,18 @@ if st.session_state.get("run_active", False):
     )
     fig.update_layout(
         xaxis_rangeslider_visible=False,
-        height=480,
+        height=450,
         template="plotly_dark",
-        title=(
-            f"{selected_name} ({symbol}) चार्ट (पेज {page}/{total_pages} :"
-            f" {page_df.index[0].strftime('%Y-%m-%d')} से"
-            f" {page_df.index[-1].strftime('%Y-%m-%d')})"
-        ),
+        title=f"{selected_name} ({symbol}) चार्ट (पेज {page}/{total_pages})",
     )
     st.plotly_chart(fig, use_container_width=True)
-
-    # ==========================================
-    # सभी ट्रेड्स की सरल सूची
-    # ==========================================
-    if not result["logs"].empty:
-      st.subheader("📋 सभी ट्रेड्स का विवरण (Trade History)")
-      st.dataframe(
-          result["logs"].iloc[::-1], use_container_width=True, hide_index=True
-      )
   else:
     st.error(
-        f"⚠️ {selected_name} ({symbol}) के लिए डेटा उपलब्ध नहीं हो सका। कृपया"
-        " लिस्ट से कोई दूसरा इंडेक्स चुनें।"
+        f"⚠️ {selected_name} ({symbol}) के लिए डेटा उपलब्ध नहीं है। कृपया दूसरा"
+        " इंडेक्स चुनें।"
     )
 else:
   st.info(
-      "बाएं तरफ़ साइडबार से अपना पसंदीदा **NSE या BSE इंडेक्स** चुनें और ऊपर"
-      " **'🚀 Run Backtest & Analysis'** बटन दबाएं।"
+      "बाएं तरफ़ साइडबार से अपना इंडेक्स चुनें और ऊपर **'🚀 बैकटेस्ट चलाएं और SL का"
+      " कारण देखें (Run)'** बटन दबाएं।"
   )
