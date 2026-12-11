@@ -8,11 +8,68 @@ import yfinance as yf
 warnings.filterwarnings("ignore")
 
 # पेज सेटअप
-st.set_page_config(page_title="Simple ICT Backtest Dashboard", layout="wide")
+st.set_page_config(page_title="NSE/BSE & Crypto ICT Backtest", layout="wide")
+
+# ==========================================
+# 1. NSE, BSE INDICES, STOCKS & CRYPTO LIST
+# ==========================================
+MARKET_SYMBOLS = {
+    "🇮🇳 NSE Indices (सभी प्रमुख NSE इंडेक्स)": {
+        "Nifty 50": "^NSEI",
+        "Bank Nifty (Nifty Bank)": "^NSEBANK",
+        "Fin Nifty (Nifty Financial Services)": "NIFTY_FIN_SERVICE.NS",
+        "Nifty Next 50": "^NSMIDCP",
+        "Nifty Midcap 100": "NIFTY_MIDCAP_100.NS",
+        "Nifty Smallcap 100": "^CNXSC",
+        "Nifty IT": "^CNXIT",
+        "Nifty Auto": "^CNXAUTO",
+        "Nifty Pharma": "^CNXPHARMA",
+        "Nifty FMCG": "^CNXFMCG",
+        "Nifty Metal": "^CNXMETAL",
+        "Nifty Energy": "^CNXENERGY",
+        "Nifty Realty": "^CNXREALTY",
+        "Nifty PSU Bank": "^CNXPSUBANK",
+        "India VIX": "^INDIAVIX",
+    },
+    "🇮🇳 BSE Indices (प्रमुख BSE इंडेक्स)": {
+        "BSE Sensex": "^BSESN",
+        "BSE 100": "BSE-100.BO",
+        "BSE 200": "BSE-200.BO",
+        "BSE 500": "BSE-500.BO",
+        "BSE MidCap": "BSE-MIDCAP.BO",
+        "BSE SmallCap": "BSE-SMLCAP.BO",
+        "BSE Bankex": "BSE-BANK.BO",
+        "BSE IT": "BSE-IT.BO",
+        "BSE Auto": "BSE-AUTO.BO",
+        "BSE Healthcare": "BSE-HC.BO",
+    },
+    "📈 Top Indian Stocks (NSE/BSE)": {
+        "Reliance Industries (NSE)": "RELIANCE.NS",
+        "TCS (NSE)": "TCS.NS",
+        "HDFC Bank (NSE)": "HDFCBANK.NS",
+        "ICICI Bank (NSE)": "ICICIBANK.NS",
+        "Infosys (NSE)": "INFY.NS",
+        "State Bank of India (NSE)": "SBIN.NS",
+        "Bharti Airtel (NSE)": "BHARTIARTL.NS",
+        "Tata Motors (NSE)": "TATAMOTORS.NS",
+        "ITC (NSE)": "ITC.NS",
+        "Bajaj Finance (NSE)": "BAJFINANCE.NS",
+        "Adani Enterprises (NSE)": "ADANIENT.NS",
+        "Reliance Industries (BSE)": "RELIANCE.BO",
+    },
+    "🪙 Crypto & Commodities": {
+        "Bitcoin (BTC-USD)": "BTC-USD",
+        "Ethereum (ETH-USD)": "ETH-USD",
+        "Solana (SOL-USD)": "SOL-USD",
+        "XRP (XRP-USD)": "XRP-USD",
+        "Gold Futures (GC=F)": "GC=F",
+        "Silver Futures (SI=F)": "SI=F",
+    },
+}
 
 
 # ==========================================
-# 1. 10-YEAR DATA FETCHER WITH CACHING
+# 2. 10-YEAR DATA FETCHER WITH CACHING
 # ==========================================
 @st.cache_data(ttl=3600)
 def fetch_historical_data(symbol, period="10y", interval="1d"):
@@ -31,21 +88,22 @@ def fetch_historical_data(symbol, period="10y", interval="1d"):
 
 
 # ==========================================
-# 2. BACKTEST & ICT TRADING ENGINE
+# 3. HIGH-FREQUENCY ICT BACKTEST ENGINE
 # ==========================================
-class SimpleICTBacktester:
+class HighFrequencyICTBacktester:
 
-  def __init__(self, risk_per_trade=0.01):
-    self.risk_per_trade = risk_per_trade
+  def __init__(self, swing_lookback=5, rr_ratio=1.5):
+    self.swing_lookback = swing_lookback
+    self.rr_ratio = rr_ratio
 
   def run_backtest(self, df):
-    """पिछले डेटा पर ICT (BOS/CHoCH + Discount/Premium + ATR SL/TP) का बैकटेस्ट करता है
+    """अधिक ट्रेड सेटअप्स के लिए 5-कैंडल इंटरनल स्विंग ब्रेकआउट (MSS/BOS) +
 
-    और केवल संख्या (Count) में परिणाम देता है।
+    डिस्काउंट/प्रीमियम मोमेंटम पर काम करता है और केवल संख्या (Count) देता है।
     """
     data = df.copy()
 
-    # इंडिकेटर्स और स्विंग लेवल्स की गणना
+    # ATR (14) और शॉर्ट-टर्म इंटरनल स्विंग लेवल्स (अधिक ट्रेड्स के लिए 5 कैंडल)
     tr = np.maximum(
         data["high"] - data["low"],
         np.maximum(
@@ -54,8 +112,9 @@ class SimpleICTBacktester:
         ),
     )
     data["atr"] = tr.rolling(14).mean()
-    data["swing_high"] = data["high"].rolling(20).max().shift(1)
-    data["swing_low"] = data["low"].rolling(20).min().shift(1)
+    data["internal_sh"] = data["high"].rolling(self.swing_lookback).max().shift(1)
+    data["internal_sl"] = data["low"].rolling(self.swing_lookback).min().shift(1)
+    data["ema_20"] = data["close"].ewm(span=20, adjust=False).mean()
 
     total_trades = 0
     target_hits = 0
@@ -70,19 +129,21 @@ class SimpleICTBacktester:
     entry_date = None
 
     # कैंडल-दर-कैंडल सिमुलेशन
-    for i in range(25, len(data)):
+    for i in range(21, len(data)):
       row = data.iloc[i]
       prev_row = data.iloc[i - 1]
       curr_date = data.index[i].strftime("%Y-%m-%d")
 
+      open_p = float(row["open"])
       high = float(row["high"])
       low = float(row["low"])
       close = float(row["close"])
       atr = float(row["atr"]) if not np.isnan(row["atr"]) else 1.0
-      sh = float(row["swing_high"])
-      sl_lvl = float(row["swing_low"])
+      sh = float(row["internal_sh"])
+      sl_lvl = float(row["internal_sl"])
+      ema20 = float(row["ema_20"])
 
-      # यदि ट्रेड चल रहा है, तो चेक करें कि Target हिट हुआ या SL
+      # यदि ट्रेड खुला है तो Target या SL चेक करें
       if in_trade:
         if trade_type == "BUY":
           if low <= sl_price:
@@ -132,34 +193,46 @@ class SimpleICTBacktester:
             })
         continue
 
-      # नया ट्रेड सेटअप खोजें (ICT Market Structure Shift + FVG/Momentum)
-      sl_dist = max(atr * 1.5, 0.5)
+      # अधिक ट्रेड सेटअप्स के लिए तेज़ SL दूरी और मल्टी-कंडीशन एंट्री
+      sl_dist = max(atr * 1.1, 0.5)
 
-      # Bullish Setup (Break of Structure ऊपर की तरफ)
-      if close > sh and float(prev_row["close"]) <= sh:
+      # सेटअप 1: Bullish Internal BOS या Liquidity Sweep Reversal
+      bull_bos = close > sh and close > open_p
+      bull_sweep = (
+          low < sl_lvl
+          and close > sl_lvl
+          and close > open_p
+          and close > ema20
+      )
+
+      # सेटअप 2: Bearish Internal BOS या Liquidity Sweep Reversal
+      bear_bos = close < sl_lvl and close < open_p
+      bear_sweep = (
+          high > sh and close < sh and close < open_p and close < ema20
+      )
+
+      if bull_bos or bull_sweep:
         in_trade = True
         trade_type = "BUY"
         total_trades += 1
         entry_price = close
         sl_price = entry_price - sl_dist
-        tp_price = entry_price + (sl_dist * 2.0)  # 1:2 Risk-Reward
+        tp_price = entry_price + (sl_dist * self.rr_ratio)
         entry_date = curr_date
 
-      # Bearish Setup (Break of Structure नीचे की तरफ)
-      elif close < sl_lvl and float(prev_row["close"]) >= sl_lvl:
+      elif bear_bos or bear_sweep:
         in_trade = True
         trade_type = "SELL"
         total_trades += 1
         entry_price = close
         sl_price = entry_price + sl_dist
-        tp_price = entry_price - (sl_dist * 2.0)  # 1:2 Risk-Reward
+        tp_price = entry_price - (sl_dist * self.rr_ratio)
         entry_date = curr_date
 
-    # अंतिम कैंडल के आधार पर वर्तमान लाइव सिग्नल
+    # लाइव सिग्नल स्थिति
     last_close = float(data["close"].iloc[-1])
-    last_sh = float(data["swing_high"].iloc[-1])
-    last_sl = float(data["swing_low"].iloc[-1])
-    eq = (last_sh + last_sl) / 2
+    last_sh = float(data["internal_sh"].iloc[-1])
+    last_sl = float(data["internal_sl"].iloc[-1])
 
     if last_close > last_sh:
       live_signal = "BUY / LONG"
@@ -168,58 +241,70 @@ class SimpleICTBacktester:
     else:
       live_signal = "WAIT (प्रतीक्षा करें)"
 
-    zone = "DISCOUNT (सस्ता ज़ोन)" if last_close < eq else "PREMIUM (महंगा ज़ोन)"
-
     return {
         "total_trades": total_trades,
         "target_hits": target_hits,
         "sl_hits": sl_hits,
-        "open_trades": 1 if in_trade else 0,
         "live_signal": live_signal,
-        "current_price": round(last_close, 2),
-        "zone": zone,
         "logs": pd.DataFrame(trade_logs),
     }
 
 
 # ==========================================
-# 3. SIMPLE STREAMLIT UI & RUN BUTTON
+# 4. SIMPLE STREAMLIT UI WITH INDEX DROPDOWN
 # ==========================================
-st.title("📊 Simple ICT Backtest & Trading Dashboard")
+st.title("📊 NSE / BSE & Crypto ICT Backtest Dashboard")
 
-# साइडबार में साफ़ इनपुट विकल्प
+# साइडबार में इंडेक्स और मार्केट चुनने की ऑटोमेटिक लिस्ट
 with st.sidebar:
-  st.header("⚙️ सेटिंग्स चुनें")
-  market = st.selectbox("मार्केट", ["Indian Stocks (NSE)", "Crypto"])
-  if market == "Indian Stocks (NSE)":
-    symbol = st.text_input("सिंबल डालें (जैसे RELIANCE.NS, ^NSEI)", "RELIANCE.NS")
-  else:
-    symbol = st.text_input("सिंबल डालें (जैसे BTC-USD, ETH-USD)", "BTC-USD")
+  st.header("⚙️ इंडेक्स और मार्केट चुनें")
+  category = st.selectbox(
+      "1. मार्केट श्रेणी चुनें (Category)", list(MARKET_SYMBOLS.keys())
+  )
+  selected_name = st.selectbox(
+      "2. इंडेक्स या स्टॉक चुनें (List)",
+      list(MARKET_SYMBOLS[category].keys()),
+  )
+  symbol = MARKET_SYMBOLS[category][selected_name]
 
-  period = st.selectbox("कितने साल का डेटा", ["10y", "5y", "2y", "1y"], index=0)
-  candles_per_page = st.slider("चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
+  # यदि यूज़र कोई अलग स्टॉक/इंडेक्स खुद टाइप करना चाहे
+  custom_symbol = st.text_input(
+      "या कस्टम सिंबल डालें (वैकल्पिक, जैसे TATAPOWER.NS)", ""
+  )
+  if custom_symbol.strip() != "":
+    symbol = custom_symbol.strip().upper()
+    selected_name = symbol
+
+  st.info(f"चयनित टिकर: **{symbol}**")
+
+  period = st.selectbox(
+      "3. कितने साल का डेटा", ["10y", "5y", "2y", "1y"], index=0
+  )
+  candles_per_page = st.slider("4. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
 
 # मुख्य स्क्रीन पर बड़ा RUN बटन
 run_clicked = st.button(
     "🚀 Run Backtest & Analysis", type="primary", use_container_width=True
 )
 
-# सेशन स्टेट का उपयोग ताकि पेज बदलने पर डेटा गायब न हो
 if run_clicked:
   st.session_state["run_active"] = True
 
 if st.session_state.get("run_active", False):
-  with st.spinner("डेटा लोड हो रहा है और बैकटेस्ट चल रहा है..."):
+  with st.spinner(
+      f"{selected_name} ({symbol}) का डेटा लोड हो रहा है और बैकटेस्ट चल रहा"
+      " है..."
+  ):
     df = fetch_historical_data(symbol, period=period, interval="1d")
 
-  if not df.empty and len(df) > 30:
-    engine = SimpleICTBacktester()
+  if not df.empty and len(df) > 25:
+    engine = HighFrequencyICTBacktester(swing_lookback=5, rr_ratio=1.5)
     result = engine.run_backtest(df)
 
-    st.success(f"✅ {symbol} ({period}) का बैकटेस्ट पूरा हुआ!")
+    st.success(f"✅ {selected_name} ({symbol}) - {period} का बैकटेस्ट पूरा हुआ!")
 
     # ==========================================
-    # मुख्य बैकटेस्ट संख्या (केवल संख्या - बिना परसेंटेज)
+    # मुख्य बैकटेस्ट संख्या (सिर्फ़ संख्या - बिना परसेंटेज)
     # ==========================================
     st.subheader("🔢 बैकटेस्ट परिणाम (कुल संख्या)")
     col1, col2, col3, col4 = st.columns(4)
@@ -238,9 +323,9 @@ if st.session_state.get("run_active", False):
     st.divider()
 
     # ==========================================
-    # चार्ट (Pagination के साथ ताकि 10 साल का डेटा तेज़ चले)
+    # चार्ट (Pagination के साथ)
     # ==========================================
-    st.subheader(f"📈 प्राइस चार्ट ({period} हिस्टोरिकल डेटा)")
+    st.subheader(f"📈 {selected_name} प्राइस चार्ट ({period} डेटा)")
     total_pages = max(1, (len(df) - 1) // candles_per_page + 1)
     page = st.number_input(
         f"चार्ट पेज चुनें (1 से {total_pages} तक - {total_pages} सबसे नया है):",
@@ -261,7 +346,7 @@ if st.session_state.get("run_active", False):
                 high=page_df["high"],
                 low=page_df["low"],
                 close=page_df["close"],
-                name=symbol,
+                name=selected_name,
             )
         ]
     )
@@ -270,7 +355,7 @@ if st.session_state.get("run_active", False):
         height=480,
         template="plotly_dark",
         title=(
-            f"{symbol} चार्ट (पेज {page}/{total_pages} :"
+            f"{selected_name} ({symbol}) चार्ट (पेज {page}/{total_pages} :"
             f" {page_df.index[0].strftime('%Y-%m-%d')} से"
             f" {page_df.index[-1].strftime('%Y-%m-%d')})"
         ),
@@ -278,7 +363,7 @@ if st.session_state.get("run_active", False):
     st.plotly_chart(fig, use_container_width=True)
 
     # ==========================================
-    # सभी ट्रेड्स की सरल सूची (Trade Log Table)
+    # सभी ट्रेड्स की सरल सूची
     # ==========================================
     if not result["logs"].empty:
       st.subheader("📋 सभी ट्रेड्स का विवरण (Trade History)")
@@ -287,11 +372,11 @@ if st.session_state.get("run_active", False):
       )
   else:
     st.error(
-        "डेटा नहीं मिल सका। कृपया सही सिंबल डालें (जैसे RELIANCE.NS, ^NSEI, या"
-        " BTC-USD)।"
+        f"⚠️ {selected_name} ({symbol}) के लिए डेटा उपलब्ध नहीं हो सका। कृपया"
+        " लिस्ट से कोई दूसरा इंडेक्स चुनें।"
     )
 else:
   st.info(
-      "ऊपर दिया गया **'🚀 Run Backtest & Analysis'** बटन दबाएं ताकि बैकटेस्ट शुरू हो"
-      " सके।"
+      "बाएं तरफ़ साइडबार से अपना पसंदीदा **NSE या BSE इंडेक्स** चुनें और ऊपर"
+      " **'🚀 Run Backtest & Analysis'** बटन दबाएं।"
   )
