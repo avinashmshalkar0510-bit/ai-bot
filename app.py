@@ -90,11 +90,11 @@ def fetch_historical_data(symbol, period="10y", interval="1d"):
 
 
 # ==========================================
-# 3. FAST ICT ENGINE WITH HINDI SL DIAGNOSTICS
+# 3. IMPROVED ICT ENGINE (ANTI-WICK SL + TREND FILTER)
 # ==========================================
-class FastScalpICTEngine:
+class ImprovedICTEngine:
 
-  def __init__(self, sl_mult=0.7, tp_mult=1.0):
+  def __init__(self, sl_mult=1.15, tp_mult=1.2):
     self.sl_mult = sl_mult
     self.tp_mult = tp_mult
 
@@ -108,12 +108,12 @@ class FastScalpICTEngine:
     open_p = float(row["open"])
     candle_range = high - low
 
-    # 1. स्टॉप-लॉस हंटिंग / लिक्विडिटी ग्रैब (सिर्फ़ विक ने SL काटा और कैंडल वापस मुड़ गई)
+    # 1. स्टॉप-लॉस हंटिंग / लिक्विडिटी ग्रैब
     if trade_type == "BUY" and low <= sl_price and close > sl_price:
       short_label = "स्टॉप-लॉस हंटिंग (Liquidity Grab)"
       full_detail = (
           f"स्टॉप-लॉस हंटिंग: '{entry_setup}' के बाद कैंडल की पूंछ (Wick) ने नीचे आकर"
-          " सिर्फ़ SL काटा और मार्केट वापस ऊपर बंद हुआ।"
+          " SL काटा और मार्केट वापस ऊपर बंद हुआ।"
       )
       return short_label, full_detail
 
@@ -121,7 +121,7 @@ class FastScalpICTEngine:
       short_label = "स्टॉप-लॉस हंटिंग (Liquidity Grab)"
       full_detail = (
           f"स्टॉप-लॉस हंटिंग: '{entry_setup}' के बाद कैंडल की पूंछ (Wick) ने ऊपर जाकर"
-          " सिर्फ़ SL काटा और मार्केट वापस नीचे बंद हुआ।"
+          " SL काटा और मार्केट वापस नीचे बंद हुआ।"
       )
       return short_label, full_detail
 
@@ -151,11 +151,11 @@ class FastScalpICTEngine:
       )
       return short_label, full_detail
 
-    # 4. सामान्य रिट्रेसमेंट / छोटा SL
-    short_label = "सामान्य गिरावट / छोटा SL (Pullback)"
+    # 4. सामान्य रिट्रेसमेंट
+    short_label = "सामान्य गिरावट / रिट्रेसमेंट (Pullback)"
     full_detail = (
         f"सामान्य रिट्रेसमेंट: '{entry_setup}' के बाद मार्केट के हल्के उतार-चढ़ाव में"
-        " छोटा SL हिट हो गया।"
+        " SL हिट हो गया।"
     )
     return short_label, full_detail
 
@@ -173,6 +173,7 @@ class FastScalpICTEngine:
     data["micro_sh"] = data["high"].rolling(2).max().shift(1)
     data["micro_sl"] = data["low"].rolling(2).min().shift(1)
     data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
+    data["ema_20"] = data["close"].ewm(span=20, adjust=False).mean()
 
     total_trades = 0
     target_hits = 0
@@ -202,6 +203,7 @@ class FastScalpICTEngine:
       sh = float(row["micro_sh"])
       sl_lvl = float(row["micro_sl"])
       ema9 = float(row["ema_9"])
+      ema20 = float(row["ema_20"])
 
       # 1. यदि ट्रेड चालू है तो Target या SL चेक करें
       if in_trade:
@@ -227,7 +229,7 @@ class FastScalpICTEngine:
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(sl_price, 2),
                 "परिणाम": "SL हिट ❌",
-                "SL हिट होने का कारण (हिंदी में)": full_reason,
+                "SL कारण": full_reason,
             })
           elif high >= tp_price:
             target_hits += 1
@@ -240,7 +242,7 @@ class FastScalpICTEngine:
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(tp_price, 2),
                 "परिणाम": "टारगेट हिट ✅",
-                "SL हिट होने का कारण (हिंदी में)": "टारगेट सफलतापूर्वक पूरा हुआ",
+                "SL कारण": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
 
         elif trade_type == "SELL":
@@ -265,7 +267,7 @@ class FastScalpICTEngine:
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(sl_price, 2),
                 "परिणाम": "SL हिट ❌",
-                "SL हिट होने का कारण (हिंदी में)": full_reason,
+                "SL कारण": full_reason,
             })
           elif low <= tp_price:
             target_hits += 1
@@ -278,60 +280,60 @@ class FastScalpICTEngine:
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(tp_price, 2),
                 "परिणाम": "टारगेट हिट ✅",
-                "SL हिट होने का कारण (हिंदी में)": "टारगेट सफलतापूर्वक पूरा हुआ",
+                "SL कारण": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
 
-      # 2. नया फास्ट सेटअप और उसका नाम हिंदी में रिकॉर्ड करें
+      # 2. नया फास्ट सेटअप (कमजोर Micro-BOS पर EMA-20 ट्रेंड फ़िल्टर के साथ)
       if not in_trade:
         sl_dist = atr * self.sl_mult
         tp_dist = atr * self.tp_mult
 
-        # Bullish Setups (तेज़ी के सेटअप)
-        if close > sh:
+        # Bullish Setups (केवल तभी जब प्राइस मुख्य ट्रेंड EMA-20 के ऊपर हो या मजबूत स्वीप/FVG बने)
+        if close > sh and close > open_p and close > ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "BUY",
               "माइक्रो-ब्रेकआउट (Bullish BOS)",
           )
-        elif low > float(prev2["high"]):
+        elif low > float(prev2["high"]) and close > ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "BUY",
               "FVG गैप एंट्री (Bullish FVG)",
           )
-        elif low < sl_lvl and close > open_p:
+        elif low < sl_lvl and close > open_p and close > ema9:
           in_trade, trade_type, entry_setup = (
               True,
               "BUY",
               "लिक्विडिटी स्वीप एंट्री (SSL Sweep)",
           )
-        elif close > open_p and close > ema9:
+        elif close > open_p and close > ema9 and close > ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "BUY",
               "तेज़ मोमेंटम एंट्री (EMA-9)",
           )
 
-        # Bearish Setups (मंदी के सेटअप)
-        elif close < sl_lvl:
+        # Bearish Setups (केवल तभी जब प्राइस मुख्य ट्रेंड EMA-20 के नीचे हो या मजबूत स्वीप/FVG बने)
+        elif close < sl_lvl and close < open_p and close < ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "SELL",
               "माइक्रो-ब्रेकडाउन (Bearish BOS)",
           )
-        elif high < float(prev2["low"]):
+        elif high < float(prev2["low"]) and close < ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "SELL",
               "FVG गैप एंट्री (Bearish FVG)",
           )
-        elif high > sh and close < open_p:
+        elif high > sh and close < open_p and close < ema9:
           in_trade, trade_type, entry_setup = (
               True,
               "SELL",
               "लिक्विडिटी स्वीप एंट्री (BSL Sweep)",
           )
-        elif close < open_p and close < ema9:
+        elif close < open_p and close < ema9 and close < ema20:
           in_trade, trade_type, entry_setup = (
               True,
               "SELL",
@@ -369,12 +371,12 @@ class FastScalpICTEngine:
 
 
 # ==========================================
-# 4. STREAMLIT UI WITH HINDI SL EXPLANATIONS
+# 4. MOBILE-FRIENDLY STREAMLIT UI
 # ==========================================
 st.title("⚡ ICT बैकटेस्ट और हिंदी SL लॉजिक डैशबोर्ड")
 
 with st.sidebar:
-  st.header("⚙️ इंडेक्स और स्पीड सेटिंग्स")
+  st.header("⚙️ इंडेक्स और सुरक्षा सेटिंग्स")
   category = st.selectbox(
       "1. मार्केट श्रेणी चुनें", list(MARKET_SYMBOLS.keys())
   )
@@ -391,10 +393,10 @@ with st.sidebar:
   tf_choice = st.selectbox(
       "3. टाइमफ्रेम और अवधि चुनें",
       [
-          "10 साल - Daily (1d) [1,200+ ट्रेड]",
-          "2 साल - Hourly (1h) [3,000+ ट्रेड]",
-          "60 दिन - 15 Min (15m) [1,500+ ट्रेड]",
-          "5 साल - Daily (1d) [600+ ट्रेड]",
+          "10 साल - Daily (1d)",
+          "2 साल - Hourly (1h)",
+          "60 दिन - 15 Min (15m)",
+          "5 साल - Daily (1d)",
       ],
       index=0,
   )
@@ -408,7 +410,11 @@ with st.sidebar:
   else:
     period, interval = "5y", "1d"
 
-  candles_per_page = st.slider("4. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
+  # विक हंटिंग से बचने के लिए SL बफर कंट्रोल
+  sl_buffer = st.slider(
+      "4. SL बफर (विक हंटिंग से बचने के लिए)", 0.8, 1.8, 1.15, step=0.05
+  )
+  candles_per_page = st.slider("5. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
 
 run_clicked = st.button(
     "🚀 बैकटेस्ट चलाएं और SL का कारण देखें (Run)",
@@ -427,7 +433,7 @@ if st.session_state.get("run_active", False):
     df = fetch_historical_data(symbol, period=period, interval=interval)
 
   if not df.empty and len(df) > 10:
-    engine = FastScalpICTEngine(sl_mult=0.7, tp_mult=1.0)
+    engine = ImprovedICTEngine(sl_mult=sl_buffer, tp_mult=1.2)
     result = engine.run_backtest(df)
 
     st.success(f"✅ {selected_name} ({symbol}) का बैकटेस्ट पूरा हुआ!")
@@ -466,9 +472,9 @@ if st.session_state.get("run_active", False):
 
     st.divider()
 
-    # 3. हर एक SL ट्रेड का पूरा हिंदी विवरण
+    # 3. मोबाइल-फ्रेंडली कार्ड व्यू (ताकि हिंदी वाक्य बिना कटे साफ़ दिखे)
     if not result["logs"].empty:
-      st.subheader("📋 सभी ट्रेड्स और SL कटने का पूरा हिंदी विवरण")
+      st.subheader("📋 ट्रेड्स और SL कटने का पूरा हिंदी विवरण (Mobile View)")
       filter_option = st.radio(
           "कौन से ट्रेड देखना चाहते हैं?",
           ["केवल SL हिट हुए ट्रेड (Only SL Hits ❌)", "सभी ट्रेड (All Trades)"],
@@ -478,7 +484,30 @@ if st.session_state.get("run_active", False):
       if "Only SL Hits" in filter_option:
         logs_df = logs_df[logs_df["परिणाम"] == "SL हिट ❌"]
 
-      st.dataframe(logs_df.head(500), use_container_width=True, hide_index=True)
+      view_mode = st.radio(
+          "देखने का तरीका चुनें:",
+          ["📱 मोबाइल कार्ड (पूरा टेक्स्ट बिना कटे)", "📊 टेबल व्यू"],
+          horizontal=True,
+      )
+
+      if "मोबाइल कार्ड" in view_mode:
+        # मोबाइल पर बिना कटे पढ़ने के लिए टॉप 50 कार्ड्स दिखाएं
+        for idx, r in logs_df.head(50).iterrows():
+          icon = "❌" if "SL" in r["परिणाम"] else "✅"
+          with st.expander(
+              f"{icon} {r['दिशा']} | {r['एंट्री सेटअप']} ({r['निकास समय']})",
+              expanded=("SL" in r["परिणाम"]),
+          ):
+            st.write(
+                f"**एंट्री भाव:** {r['एंट्री भाव']}  |  **निकास भाव:**"
+                f" {r['निकास भाव']}"
+            )
+            st.write(f"**परिणाम:** {r['परिणाम']}")
+            st.info(f"**पूरा कारण:** {r['SL कारण']}")
+      else:
+        st.dataframe(
+            logs_df.head(500), use_container_width=True, hide_index=True
+        )
 
     st.divider()
 
