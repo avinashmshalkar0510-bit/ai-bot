@@ -5,8 +5,6 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import yfinance as yf
-
-# =========================================================
 # 1. ब्रोकर और वॉचडॉग टाइमर मॉड्यूल
 # =========================================================
 class BrokerModule:
