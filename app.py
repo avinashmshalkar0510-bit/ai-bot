@@ -7,14 +7,10 @@ import yfinance as yf
 
 warnings.filterwarnings("ignore")
 
-# पेज सेटअप
 st.set_page_config(
     page_title="5-लेयर SL सुरक्षा और सेम-डे ICT बैकटेस्ट", layout="wide"
 )
 
-# ==========================================
-# 1. NSE, BSE INDICES, STOCKS & CRYPTO LIST
-# ==========================================
 MARKET_SYMBOLS = {
     "🇮🇳 NSE Indices (सभी प्रमुख NSE इंडेक्स)": {
         "Nifty 50": "^NSEI",
@@ -70,9 +66,6 @@ MARKET_SYMBOLS = {
 }
 
 
-# ==========================================
-# 2. DATA FETCHER WITH CACHING
-# ==========================================
 @st.cache_data(ttl=3600)
 def fetch_historical_data(symbol, period="60d", interval="15m"):
   try:
@@ -89,9 +82,6 @@ def fetch_historical_data(symbol, period="60d", interval="15m"):
     return pd.DataFrame()
 
 
-# ==========================================
-# 3. 5-LAYER SL PROTECTION & SAME-DAY ENGINE
-# ==========================================
 class FiveLayerSLProtectedEngine:
 
   def __init__(self, sl_mult=1.45, tp_mult=1.10, min_daily_trades=3):
@@ -103,8 +93,6 @@ class FiveLayerSLProtectedEngine:
     data = df.copy()
     data["trade_date"] = data.index.strftime("%Y-%m-%d")
     data["day_open"] = data.groupby("trade_date")["open"].transform("first")
-
-    # दिन की बची हुई कैंडल्स की गिनती (ताकि दिन के अंत में देर से एंट्री न हो)
     data["candles_left_in_day"] = (
         data.groupby("trade_date").cumcount(ascending=False)
     )
@@ -138,7 +126,6 @@ class FiveLayerSLProtectedEngine:
         ),
     )
     data["atr"] = tr.rolling(14).mean().bfill()
-    # 5-कैंडल असली स्ट्रक्चर स्विंग ताकि स्टॉप-लॉस हंटिंग (Wick) से बचा जा सके
     data["swing_high"] = data["high"].rolling(5).max().shift(1)
     data["swing_low"] = data["low"].rolling(5).min().shift(1)
     data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
@@ -245,14 +232,10 @@ class FiveLayerSLProtectedEngine:
       candle_body = abs(close - open_p)
       candle_range = max(high - low, 1e-6)
       body_ratio = candle_body / candle_range
-
-      # सुधार 3: अचानक बहुत बड़ी अस्थिर कैंडल (Volatility Spike) पर एंट्री न लें
       is_volatility_spike = candle_range > (2.0 * atr)
 
-      # 1. चालू ट्रेड का प्रबंधन (50% टारगेट पर Profit Lock + Same-Day Close)
       if in_trade:
         if trade_type == "BUY":
-          # 50% टारगेट की ओर बढ़ते ही SL को एंट्री के पास लॉक करें
           if not be_moved and high >= entry_price + (
               0.50 * (tp_price - entry_price)
           ):
@@ -448,8 +431,6 @@ class FiveLayerSLProtectedEngine:
                   ),
               })
 
-      # 2. सभी 5 SL सुरक्षा नियमों के साथ नई एंट्री
-      # सुधार 4: दिन की आखिरी 3 कैंडल्स में नई एंट्री बंद (ताकि सेम-डे टाइम एग्जिट SL न हो)
       can_enter_today = (
           candles_left >= 3 if base_interval in ["5m", "15m"] else True
       )
@@ -464,7 +445,6 @@ class FiveLayerSLProtectedEngine:
         tp_dist = atr * self.tp_mult
         trades_today = daily_trade_counter[curr_date]
 
-        # सुधार 2: पूर्ण ट्रेंड और टाइमफ्रेम एलाइनमेंट (Fakeout से बचाव)
         bull_aligned = (
             htf_bull
             and (close >= day_open)
@@ -478,7 +458,6 @@ class FiveLayerSLProtectedEngine:
             and (ema9 < ema20)
         )
 
-        # सबसे सुरक्षित ICT सेटअप्स
         if bull_aligned and low < sl_lvl and close > open_p:
           in_trade, trade_type = True, "BUY"
           entry_setup = "सुरक्षित लिक्विडिटी स्वीप (SSL Sweep)"
@@ -503,8 +482,6 @@ class FiveLayerSLProtectedEngine:
           in_trade, trade_type = True, "SELL"
           entry_setup = "कन्फर्म ब्रेकडाउन (Bearish BOS)"
           alignment_tag = "1H + Day Open + EMA9/20 Bearish एलाइंड ✅"
-
-        # डेली 3+ ट्रेड लक्ष्य के लिए ट्रेंड-एलाइंड पुलबैक एंट्री
         elif trades_today < self.min_daily_trades:
           if bull_aligned and close > open_p:
             in_trade, trade_type = True, "BUY"
@@ -521,7 +498,6 @@ class FiveLayerSLProtectedEngine:
           entry_price = close
           be_moved = False
           if trade_type == "BUY":
-            # सुधार 1: 5-कैंडल स्विंग लो और 1.45x ATR के बाहर सुरक्षित SL (Wick Hunt से बचाव)
             sl_price = min(entry_price - sl_dist, sl_lvl - (0.35 * atr))
             tp_price = entry_price + tp_dist
           else:
@@ -552,3 +528,198 @@ class FiveLayerSLProtectedEngine:
         "target_hits": target_hits,
         "sl_hits": sl_hits,
         "be_saves": be_saves,
+        "active_days": active_days,
+        "live_signal": live_signal,
+        "sl_reason_counts": sl_reason_counts,
+        "setup_sl_counts": setup_sl_counts,
+        "logs": pd.DataFrame(trade_logs),
+    }
+
+
+st.title("🛡️ 5-लेयर SL सुरक्षा और सेम-डे ICT बैकटेस्ट डैशबोर्ड")
+
+with st.sidebar:
+  st.header("⚙️ इंडेक्स और सुरक्षा सेटिंग्स")
+  category = st.selectbox(
+      "1. मार्केट श्रेणी चुनें", list(MARKET_SYMBOLS.keys())
+  )
+  selected_name = st.selectbox(
+      "2. इंडेक्स या स्टॉक चुनें", list(MARKET_SYMBOLS[category].keys())
+  )
+  symbol = MARKET_SYMBOLS[category][selected_name]
+
+  custom_symbol = st.text_input("या कस्टम सिंबल डालें (वैकल्पिक)", "")
+  if custom_symbol.strip() != "":
+    symbol = custom_symbol.strip().upper()
+    selected_name = symbol
+
+  tf_choice = st.selectbox(
+      "3. टाइमफ्रेम चुनें (सेम-डे एलाइनमेंट)",
+      [
+          "60 दिन - 15 Min + 1H + Day Open एलाइंड (बेस्ट)",
+          "30 दिन - 5 Min + 1H + Day Open एलाइंड (फास्ट)",
+          "2 साल - Hourly + 4H एलाइंड",
+      ],
+      index=0,
+  )
+
+  if "15 Min" in tf_choice:
+    period, interval = "60d", "15m"
+  elif "5 Min" in tf_choice:
+    period, interval = "30d", "5m"
+  else:
+    period, interval = "730d", "1h"
+
+  min_daily = st.slider(
+      "4. प्रतिदिन न्यूनतम ट्रेड लक्ष्य (Daily Target)", 1, 6, 3
+  )
+  sl_buffer = st.slider(
+      "5. SL सुरक्षा बफर (स्टॉप-लॉस हंटिंग से बचाव)", 1.1, 2.2, 1.45, step=0.05
+  )
+  tp_target = st.slider(
+      "6. टारगेट दूरी (Target Multiplier)", 0.8, 1.8, 1.10, step=0.05
+  )
+  candles_per_page = st.slider("7. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
+
+run_clicked = st.button(
+    "🚀 5-लेयर SL सुरक्षा बैकटेस्ट चलाएं (Run)",
+    type="primary",
+    use_container_width=True,
+)
+
+if run_clicked:
+  st.session_state["run_active"] = True
+
+if st.session_state.get("run_active", False):
+  with st.spinner(
+      f"{selected_name} ({symbol}) पर 5-लेयर SL सुरक्षा और सेम-डे एलाइनमेंट"
+      " चल रहा है..."
+  ):
+    df = fetch_historical_data(symbol, period=period, interval=interval)
+
+  if not df.empty and len(df) > 20:
+    engine = FiveLayerSLProtectedEngine(
+        sl_mult=sl_buffer, tp_mult=tp_target, min_daily_trades=min_daily
+    )
+    result = engine.run_backtest(df, base_interval=interval)
+
+    st.success(f"✅ {selected_name} ({symbol}) का सुरक्षित बैकटेस्ट पूरा हुआ!")
+
+    st.subheader("🔢 बैकटेस्ट परिणाम (कुल संख्या)")
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("कुल ट्रेड संख्या", result["total_trades"])
+    col2.metric("टारगेट / प्रॉफिट लॉक ✅", result["target_hits"])
+    col3.metric("SL हिट संख्या ❌", result["sl_hits"])
+    col4.metric("वर्तमान लाइव सिग्नल", result["live_signal"])
+
+    st.info(
+        f"🛡️ **5-लेयर सुरक्षा रिपोर्ट:** कुल **{result['active_days']}** दिनों"
+        f" में **{result['total_trades']}** सेम-डे एलाइंड ट्रेड लिए गए, और **"
+        f"{result['be_saves']}** ट्रेड्स को प्रॉफिट लॉक कवच ने SL कटने से बचाया।"
+    )
+
+    st.divider()
+
+    st.subheader("🔍 बचे हुए SL हिट होने का विश्लेषण (हिंदी में)")
+    c_left, c_right = st.columns(2)
+
+    with c_left:
+      st.write("**1. किस वजह से SL हिट हुए (कारण और संख्या):**")
+      if result["sl_reason_counts"]:
+        reason_df = pd.DataFrame(
+            list(result["sl_reason_counts"].items()),
+            columns=["SL हिट होने का कारण", "SL हिट संख्या"],
+        ).sort_values(by="SL हिट संख्या", ascending=False)
+        st.dataframe(reason_df, use_container_width=True, hide_index=True)
+      else:
+        st.success("सभी SL कारण ठीक हो गए—कोई SL हिट नहीं हुआ!")
+
+    with c_right:
+      st.write("**2. किस एंट्री सेटअप में SL कटे (सेटअप के अनुसार संख्या):**")
+      if result["setup_sl_counts"]:
+        setup_df = pd.DataFrame(
+            list(result["setup_sl_counts"].items()),
+            columns=["एंट्री सेटअप का नाम", "SL हिट संख्या"],
+        ).sort_values(by="SL हिट संख्या", ascending=False)
+        st.dataframe(setup_df, use_container_width=True, hide_index=True)
+
+    st.divider()
+
+    if not result["logs"].empty:
+      st.subheader("📋 ट्रेड्स और पूरा हिंदी विवरण")
+      filter_option = st.radio(
+          "कौन से ट्रेड देखना चाहते हैं?",
+          [
+              "सभी ट्रेड (All Trades)",
+              "केवल SL हिट हुए ट्रेड (Only SL Hits ❌)",
+              "केवल टारगेट हिट ट्रेड (Only Target Hits ✅)",
+          ],
+          horizontal=True,
+      )
+      logs_df = result["logs"].iloc[::-1]
+      if "Only SL Hits" in filter_option:
+        logs_df = logs_df[logs_df["परिणाम"] == "SL हिट ❌"]
+      elif "Only Target Hits" in filter_option:
+        logs_df = logs_df[logs_df["परिणाम"].str.contains("टारगेट")]
+
+      for idx, r in logs_df.head(40).iterrows():
+        icon = "❌" if "SL" in r["परिणाम"] else "✅"
+        with st.expander(
+            f"{icon} {r['दिशा']} | {r['एंट्री सेटअप']} ({r['निकास समय']})",
+            expanded=("SL" in r["परिणाम"]),
+        ):
+          st.write(f"**टाइमफ्रेम एलाइनमेंट:** {r['एलाइनमेंट']}")
+          st.write(
+              f"**एंट्री भाव:** {r['एंट्री भाव']}  |  **निकास भाव:**"
+              f" {r['निकास भाव']}"
+          )
+          st.write(f"**परिणाम:** {r['परिणाम']}")
+          if "SL" in r["परिणाम"]:
+            st.warning(f"**कारण:** {r['SL कारण']}")
+          else:
+            st.success(f"**स्थिति:** {r['SL कारण']}")
+
+    st.divider()
+
+    st.subheader(f"📈 {selected_name} प्राइस चार्ट (कुल {len(df)} कैंडल्स)")
+    total_pages = max(1, (len(df) - 1) // candles_per_page + 1)
+    page = st.number_input(
+        f"चार्ट पेज चुनें (1 से {total_pages} तक - {total_pages} सबसे नया है):",
+        min_value=1,
+        max_value=total_pages,
+        value=total_pages,
+    )
+
+    start_idx = (page - 1) * candles_per_page
+    end_idx = min(start_idx + candles_per_page, len(df))
+    page_df = df.iloc[start_idx:end_idx]
+
+    fig = go.Figure(
+        data=[
+            go.Candlestick(
+                x=page_df.index,
+                open=page_df["open"],
+                high=page_df["high"],
+                low=page_df["low"],
+                close=page_df["close"],
+                name=selected_name,
+            )
+        ]
+    )
+    fig.update_layout(
+        xaxis_rangeslider_visible=False,
+        height=450,
+        template="plotly_dark",
+        title=f"{selected_name} ({symbol}) चार्ट (पेज {page}/{total_pages})",
+    )
+    st.plotly_chart(fig, use_container_width=True)
+  else:
+    st.error(
+        f"⚠️ {selected_name} ({symbol}) के लिए इस टाइमफ्रेम में डेटा उपलब्ध नहीं"
+        " है। कृपया कोई दूसरा इंडेक्स चुनें।"
+    )
+else:
+  st.info(
+      "बाएं तरफ़ साइडबार से अपना इंडेक्स चुनें और ऊपर **'🚀 5-लेयर SL सुरक्षा"
+      " बैकटेस्ट चलाएं (Run)'** बटन दबाएं।"
+  )
