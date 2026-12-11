@@ -9,7 +9,7 @@ warnings.filterwarnings("ignore")
 
 # पेज सेटअप
 st.set_page_config(
-    page_title="अल्ट्रा-सेफ ICT बैकटेस्ट और SL सुरक्षा डैशबोर्ड", layout="wide"
+    page_title="5-लेयर SL सुरक्षा और सेम-डे ICT बैकटेस्ट", layout="wide"
 )
 
 # ==========================================
@@ -74,7 +74,7 @@ MARKET_SYMBOLS = {
 # 2. DATA FETCHER WITH CACHING
 # ==========================================
 @st.cache_data(ttl=3600)
-def fetch_historical_data(symbol, period="10y", interval="1d"):
+def fetch_historical_data(symbol, period="60d", interval="15m"):
   try:
     df = yf.download(symbol, period=period, interval=interval, progress=False)
     if df.empty:
@@ -90,25 +90,71 @@ def fetch_historical_data(symbol, period="10y", interval="1d"):
 
 
 # ==========================================
-# 3. ULTRA-SAFE ALL-SETUP ICT ENGINE
+# 3. 5-LAYER SL PROTECTION & SAME-DAY ENGINE
 # ==========================================
-class UltraSafeICTEngine:
+class FiveLayerSLProtectedEngine:
 
-  def __init__(self, sl_mult=1.5, tp_mult=1.3):
+  def __init__(self, sl_mult=1.45, tp_mult=1.10, min_daily_trades=3):
     self.sl_mult = sl_mult
     self.tp_mult = tp_mult
+    self.min_daily_trades = min_daily_trades
+
+  def build_same_day_alignment(self, df, base_interval):
+    data = df.copy()
+    data["trade_date"] = data.index.strftime("%Y-%m-%d")
+    data["day_open"] = data.groupby("trade_date")["open"].transform("first")
+
+    # दिन की बची हुई कैंडल्स की गिनती (ताकि दिन के अंत में देर से एंट्री न हो)
+    data["candles_left_in_day"] = (
+        data.groupby("trade_date").cumcount(ascending=False)
+    )
+
+    if base_interval in ["5m", "15m"]:
+      htf = (
+          data.resample("1h")
+          .agg({"open": "first", "high": "max", "low": "min", "close": "last"})
+          .dropna()
+      )
+      htf["htf_ema"] = htf["close"].ewm(span=12, adjust=False).mean()
+      htf["htf_bull"] = (htf["close"] > htf["htf_ema"]).shift(1).bfill()
+      htf["htf_bear"] = (htf["close"] < htf["htf_ema"]).shift(1).bfill()
+
+      data["htf_bull"] = (
+          htf["htf_bull"].reindex(data.index, method="ffill").fillna(True)
+      )
+      data["htf_bear"] = (
+          htf["htf_bear"].reindex(data.index, method="ffill").fillna(True)
+      )
+    else:
+      htf_ema = data["close"].ewm(span=40, adjust=False).mean()
+      data["htf_bull"] = data["close"] > htf_ema
+      data["htf_bear"] = data["close"] < htf_ema
+
+    tr = np.maximum(
+        data["high"] - data["low"],
+        np.maximum(
+            abs(data["high"] - data["close"].shift(1)),
+            abs(data["low"] - data["close"].shift(1)),
+        ),
+    )
+    data["atr"] = tr.rolling(14).mean().bfill()
+    # 5-कैंडल असली स्ट्रक्चर स्विंग ताकि स्टॉप-लॉस हंटिंग (Wick) से बचा जा सके
+    data["swing_high"] = data["high"].rolling(5).max().shift(1)
+    data["swing_low"] = data["low"].rolling(5).min().shift(1)
+    data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
+    data["ema_20"] = data["close"].ewm(span=20, adjust=False).mean()
+
+    return data
 
   def diagnose_sl_reason_hindi(
       self, trade_type, sl_price, row, atr, ema20, entry_setup
   ):
-    """बचे हुए SL हिट होने के कारण को साफ़ हिंदी में समझाता है।"""
     high = float(row["high"])
     low = float(row["low"])
     close = float(row["close"])
     open_p = float(row["open"])
     candle_range = high - low
 
-    # 1. स्टॉप-लॉस हंटिंग
     if trade_type == "BUY" and low <= sl_price and close > sl_price:
       return (
           "स्टॉप-लॉस हंटिंग (Liquidity Grab)",
@@ -123,61 +169,44 @@ class UltraSafeICTEngine:
           " ऊपर जाकर SL काटा और मार्केट वापस नीचे बंद हुआ।",
       )
 
-    # 2. अचानक बहुत बड़ी कैंडल / तेज़ उतार-चढ़ाव
-    if candle_range > (2.3 * atr):
+    if candle_range > (2.2 * atr):
       return (
           "अचानक तेज़ उतार-चढ़ाव (High Volatility)",
-          f"अचानक तेज़ उतार-चढ़ाव: '{entry_setup}' के खिलाफ़ न्यूज़ या बड़े ऑर्डर की"
-          " बहुत बड़ी कैंडल बनी जिससे SL टूटा।",
+          f"अचानक तेज़ उतार-चढ़ाव: '{entry_setup}' के खिलाफ़ अचानक बहुत बड़ी कैंडल बनी"
+          " जिससे SL टूट गया।",
       )
 
-    # 3. ट्रेंड पलटना / फेकआउट
     if trade_type == "BUY" and close < ema20 and close < open_p:
       return (
           "ट्रेंड पलटना / फेकआउट (Fakeout)",
-          f"ट्रेंड पलटना: '{entry_setup}' के बाद मुख्य ट्रेंड (EMA-20) टूट गया और"
-          " मार्केट उल्टी दिशा में मुड़ गया।",
+          f"ट्रेंड पलटना: '{entry_setup}' के बाद EMA-20 सपोर्ट टूट गया और"
+          " मार्केट उल्टी दिशा में चला गया।",
       )
 
     if trade_type == "SELL" and close > ema20 and close > open_p:
       return (
           "ट्रेंड पलटना / फेकआउट (Fakeout)",
-          f"ट्रेंड पलटना: '{entry_setup}' के बाद मुख्य ट्रेंड (EMA-20) टूट गया और"
-          " मार्केट उल्टी दिशा में मुड़ गया।",
+          f"ट्रेंड पलटना: '{entry_setup}' के बाद EMA-20 रेजिस्टेंस टूट गया और"
+          " मार्केट उल्टी दिशा में चला गया।",
       )
 
-    # 4. सामान्य रिट्रेसमेंट
     return (
-        "सामान्य गिरावट / रिट्रेसमेंट (Pullback)",
-        f"सामान्य रिट्रेसमेंट: '{entry_setup}' के बाद मार्केट के सामान्य उतार-चढ़ाव"
-        " में SL हिट हुआ।",
+        "सामान्य रिट्रेसमेंट (Pullback)",
+        f"सामान्य रिट्रेसमेंट: '{entry_setup}' के बाद हल्के उतार-चढ़ाव में SL"
+        " हिट हुआ।",
     )
 
-  def run_backtest(self, df):
-    data = df.copy()
-
-    # इंडिकेटर्स और स्ट्रक्चर लेवल्स
-    tr = np.maximum(
-        data["high"] - data["low"],
-        np.maximum(
-            abs(data["high"] - data["close"].shift(1)),
-            abs(data["low"] - data["close"].shift(1)),
-        ),
-    )
-    data["atr"] = tr.rolling(14).mean().bfill()
-    data["swing_high"] = data["high"].rolling(4).max().shift(1)
-    data["swing_low"] = data["low"].rolling(4).min().shift(1)
-    data["ema_9"] = data["close"].ewm(span=9, adjust=False).mean()
-    data["ema_20"] = data["close"].ewm(span=20, adjust=False).mean()
-    data["ema_50"] = data["close"].ewm(span=50, adjust=False).mean()
+  def run_backtest(self, df, base_interval="15m"):
+    data = self.build_same_day_alignment(df, base_interval)
 
     total_trades = 0
     target_hits = 0
     sl_hits = 0
-    be_saves = 0  # ब्रेक-ईवन सुरक्षा से बचाए गए ट्रेड
+    be_saves = 0
     trade_logs = []
     sl_reason_counts = {}
     setup_sl_counts = {}
+    daily_trade_counter = {}
 
     in_trade = False
     trade_type = None
@@ -186,55 +215,66 @@ class UltraSafeICTEngine:
     tp_price = 0.0
     entry_time = None
     entry_setup = ""
+    alignment_tag = ""
     be_moved = False
 
     for i in range(15, len(data)):
       row = data.iloc[i]
-      prev1 = data.iloc[i - 1]
       prev2 = data.iloc[i - 2]
       curr_time = data.index[i].strftime("%Y-%m-%d %H:%M")
+      curr_date = row["trade_date"]
+      candles_left = int(row["candles_left_in_day"])
+      is_last_candle = candles_left == 0 and base_interval in ["5m", "15m", "1h"]
+
+      if curr_date not in daily_trade_counter:
+        daily_trade_counter[curr_date] = 0
 
       open_p = float(row["open"])
       high = float(row["high"])
       low = float(row["low"])
       close = float(row["close"])
+      day_open = float(row["day_open"])
       atr = max(float(row["atr"]), 0.05)
       sh = float(row["swing_high"])
       sl_lvl = float(row["swing_low"])
       ema9 = float(row["ema_9"])
       ema20 = float(row["ema_20"])
-      ema50 = float(row["ema_50"])
+      htf_bull = bool(row["htf_bull"])
+      htf_bear = bool(row["htf_bear"])
 
       candle_body = abs(close - open_p)
       candle_range = max(high - low, 1e-6)
-      # मजबूत कैंडल फ़िल्टर (कमजोर कैंडल्स को बाहर रखने के लिए)
-      strong_candle = (candle_body / candle_range) >= 0.50
+      body_ratio = candle_body / candle_range
 
-      # 1. चालू ट्रेड का प्रबंधन (Break-Even Shield + SL/TP Check)
+      # सुधार 3: अचानक बहुत बड़ी अस्थिर कैंडल (Volatility Spike) पर एंट्री न लें
+      is_volatility_spike = candle_range > (2.0 * atr)
+
+      # 1. चालू ट्रेड का प्रबंधन (50% टारगेट पर Profit Lock + Same-Day Close)
       if in_trade:
         if trade_type == "BUY":
-          # यदि 65% टारगेट की ओर बढ़ गया है तो SL को एंट्री के पास सुरक्षित करें (Break-Even)
+          # 50% टारगेट की ओर बढ़ते ही SL को एंट्री के पास लॉक करें
           if not be_moved and high >= entry_price + (
-              0.65 * (tp_price - entry_price)
+              0.50 * (tp_price - entry_price)
           ):
-            sl_price = entry_price - (0.15 * atr)
+            sl_price = entry_price + (0.05 * atr)
             be_moved = True
 
           if low <= sl_price:
             in_trade = False
-            if be_moved and sl_price >= entry_price - (0.2 * atr):
+            if be_moved:
               be_saves += 1
-              target_hits += 1  # सुरक्षित निकास (बिना बड़े नुकसान के बचाव)
+              target_hits += 1
               trade_logs.append({
                   "एंट्री समय": entry_time,
                   "निकास समय": curr_time,
                   "दिशा": "BUY (खरीद)",
                   "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
                   "एंट्री भाव": round(entry_price, 2),
                   "निकास भाव": round(sl_price, 2),
-                  "परिणाम": "टारगेट / सेफ एग्जिट ✅",
+                  "परिणाम": "टारगेट / प्रॉफिट लॉक ✅",
                   "SL कारण": (
-                      "ब्रेक-ईवन सुरक्षा (Break-Even Shield) ने SL कटने से बचा लिया"
+                      "प्रॉफिट लॉक कवच: 50% टारगेट के बाद SL सुरक्षित लॉक हुआ"
                   ),
               })
             else:
@@ -253,6 +293,7 @@ class UltraSafeICTEngine:
                   "निकास समय": curr_time,
                   "दिशा": "BUY (खरीद)",
                   "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
                   "एंट्री भाव": round(entry_price, 2),
                   "निकास भाव": round(sl_price, 2),
                   "परिणाम": "SL हिट ❌",
@@ -266,22 +307,59 @@ class UltraSafeICTEngine:
                 "निकास समय": curr_time,
                 "दिशा": "BUY (खरीद)",
                 "एंट्री सेटअप": entry_setup,
+                "एलाइनमेंट": alignment_tag,
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(tp_price, 2),
                 "परिणाम": "टारगेट हिट ✅",
                 "SL कारण": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
+          elif is_last_candle:
+            in_trade = False
+            if close >= entry_price:
+              target_hits += 1
+              trade_logs.append({
+                  "एंट्री समय": entry_time,
+                  "निकास समय": curr_time,
+                  "दिशा": "BUY (खरीद)",
+                  "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
+                  "एंट्री भाव": round(entry_price, 2),
+                  "निकास भाव": round(close, 2),
+                  "परिणाम": "टारगेट / प्रॉफिट लॉक ✅",
+                  "SL कारण": "सेम-डे क्लोज़िंग: दिन के अंत में मुनाफ़े में निकास",
+              })
+            else:
+              sl_hits += 1
+              sl_reason_counts["सेम-डे टाइम एग्जिट (Day Close)"] = (
+                  sl_reason_counts.get("सेम-डे टाइम एग्जिट (Day Close)", 0) + 1
+              )
+              setup_sl_counts[entry_setup] = (
+                  setup_sl_counts.get(entry_setup, 0) + 1
+              )
+              trade_logs.append({
+                  "एंट्री समय": entry_time,
+                  "निकास समय": curr_time,
+                  "दिशा": "BUY (खरीद)",
+                  "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
+                  "एंट्री भाव": round(entry_price, 2),
+                  "निकास भाव": round(close, 2),
+                  "परिणाम": "SL हिट ❌",
+                  "SL कारण": (
+                      "सेम-डे टाइम एग्जिट: दिन समाप्त होने पर ट्रेड क्लोज़ किया गया"
+                  ),
+              })
 
         elif trade_type == "SELL":
           if not be_moved and low <= entry_price - (
-              0.65 * (entry_price - tp_price)
+              0.50 * (entry_price - tp_price)
           ):
-            sl_price = entry_price + (0.15 * atr)
+            sl_price = entry_price - (0.05 * atr)
             be_moved = True
 
           if high >= sl_price:
             in_trade = False
-            if be_moved and sl_price <= entry_price + (0.2 * atr):
+            if be_moved:
               be_saves += 1
               target_hits += 1
               trade_logs.append({
@@ -289,11 +367,12 @@ class UltraSafeICTEngine:
                   "निकास समय": curr_time,
                   "दिशा": "SELL (बिक्री)",
                   "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
                   "एंट्री भाव": round(entry_price, 2),
                   "निकास भाव": round(sl_price, 2),
-                  "परिणाम": "टारगेट / सेफ एग्जिट ✅",
+                  "परिणाम": "टारगेट / प्रॉफिट लॉक ✅",
                   "SL कारण": (
-                      "ब्रेक-ईवन सुरक्षा (Break-Even Shield) ने SL कटने से बचा लिया"
+                      "प्रॉफिट लॉक कवच: 50% टारगेट के बाद SL सुरक्षित लॉक हुआ"
                   ),
               })
             else:
@@ -312,6 +391,7 @@ class UltraSafeICTEngine:
                   "निकास समय": curr_time,
                   "दिशा": "SELL (बिक्री)",
                   "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
                   "एंट्री भाव": round(entry_price, 2),
                   "निकास भाव": round(sl_price, 2),
                   "परिणाम": "SL हिट ❌",
@@ -325,303 +405,150 @@ class UltraSafeICTEngine:
                 "निकास समय": curr_time,
                 "दिशा": "SELL (बिक्री)",
                 "एंट्री सेटअप": entry_setup,
+                "एलाइनमेंट": alignment_tag,
                 "एंट्री भाव": round(entry_price, 2),
                 "निकास भाव": round(tp_price, 2),
                 "परिणाम": "टारगेट हिट ✅",
                 "SL कारण": "टारगेट सफलतापूर्वक पूरा हुआ",
             })
+          elif is_last_candle:
+            in_trade = False
+            if close <= entry_price:
+              target_hits += 1
+              trade_logs.append({
+                  "एंट्री समय": entry_time,
+                  "निकास समय": curr_time,
+                  "दिशा": "SELL (बिक्री)",
+                  "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
+                  "एंट्री भाव": round(entry_price, 2),
+                  "निकास भाव": round(close, 2),
+                  "परिणाम": "टारगेट / प्रॉफिट लॉक ✅",
+                  "SL कारण": "सेम-डे क्लोज़िंग: दिन के अंत में मुनाफ़े में निकास",
+              })
+            else:
+              sl_hits += 1
+              sl_reason_counts["सेम-डे टाइम एग्जिट (Day Close)"] = (
+                  sl_reason_counts.get("सेम-डे टाइम एग्जिट (Day Close)", 0) + 1
+              )
+              setup_sl_counts[entry_setup] = (
+                  setup_sl_counts.get(entry_setup, 0) + 1
+              )
+              trade_logs.append({
+                  "एंट्री समय": entry_time,
+                  "निकास समय": curr_time,
+                  "दिशा": "SELL (बिक्री)",
+                  "एंट्री सेटअप": entry_setup,
+                  "एलाइनमेंट": alignment_tag,
+                  "एंट्री भाव": round(entry_price, 2),
+                  "निकास भाव": round(close, 2),
+                  "परिणाम": "SL हिट ❌",
+                  "SL कारण": (
+                      "सेम-डे टाइम एग्जिट: दिन समाप्त होने पर ट्रेड क्लोज़ किया गया"
+                  ),
+              })
 
-      # 2. सभी 6 सेटअप्स का अपग्रेडेड और सुरक्षित एंट्री लॉजिक
-      if not in_trade and strong_candle:
+      # 2. सभी 5 SL सुरक्षा नियमों के साथ नई एंट्री
+      # सुधार 4: दिन की आखिरी 3 कैंडल्स में नई एंट्री बंद (ताकि सेम-डे टाइम एग्जिट SL न हो)
+      can_enter_today = (
+          candles_left >= 3 if base_interval in ["5m", "15m"] else True
+      )
+
+      if (
+          not in_trade
+          and can_enter_today
+          and not is_volatility_spike
+          and body_ratio >= 0.42
+      ):
         sl_dist = atr * self.sl_mult
         tp_dist = atr * self.tp_mult
+        trades_today = daily_trade_counter[curr_date]
 
-        # ट्रेंड और मोमेंटम कन्फर्मेशन
-        uptrend = close > ema9 and ema9 > ema20 and ema20 > ema50
-        downtrend = close < ema9 and ema9 < ema20 and ema20 < ema50
-
-        # FVG गैप का आकार कम से कम 0.35 * ATR होना चाहिए (छोटे कमजोर गैप फ़िल्टर)
-        bull_fvg_size = low - float(prev2["high"])
-        bear_fvg_size = float(prev2["low"]) - high
-
-        # BOS रीटेस्ट शर्त: पिछली कैंडल ने ब्रेकआउट किया और इस कैंडल ने लो का रीटेस्ट करके ऊपर क्लोज़ दिया
-        bull_bos_retest = (
-            float(prev1["close"]) > sh
-            and low <= float(prev1["high"])
-            and close > float(prev1["close"])
+        # सुधार 2: पूर्ण ट्रेंड और टाइमफ्रेम एलाइनमेंट (Fakeout से बचाव)
+        bull_aligned = (
+            htf_bull
+            and (close >= day_open)
+            and (close > ema9)
+            and (ema9 > ema20)
         )
-        bear_bos_retest = (
-            float(prev1["close"]) < sl_lvl
-            and high >= float(prev1["low"])
-            and close < float(prev1["close"])
+        bear_aligned = (
+            htf_bear
+            and (close <= day_open)
+            and (close < ema9)
+            and (ema9 < ema20)
         )
 
-        # --- BUY SIDE (सबसे सुरक्षित से क्रमवार) ---
-        if (
-            uptrend
-            and low < sl_lvl
-            and close > float(prev1["high"])
-            and close > open_p
-        ):
-          in_trade, trade_type, entry_setup = (
-              True,
-              "BUY",
-              "सुरक्षित लिक्विडिटी स्वीप (SSL Sweep)",
-          )
-        elif uptrend and bull_fvg_size >= (0.35 * atr) and close > open_p:
-          in_trade, trade_type, entry_setup = (
-              True,
-              "BUY",
-              "मजबूत FVG गैप (Bullish FVG)",
-          )
-        elif uptrend and bull_bos_retest:
-          in_trade, trade_type, entry_setup = (
-              True,
-              "BUY",
-              "रीटेस्ट माइक्रो-ब्रेकआउट (Bullish BOS Retest)",
-          )
+        # सबसे सुरक्षित ICT सेटअप्स
+        if bull_aligned and low < sl_lvl and close > open_p:
+          in_trade, trade_type = True, "BUY"
+          entry_setup = "सुरक्षित लिक्विडिटी स्वीप (SSL Sweep)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bullish एलाइंड ✅"
+        elif bear_aligned and high > sh and close < open_p:
+          in_trade, trade_type = True, "SELL"
+          entry_setup = "सुरक्षित लिक्विडिटी स्वीप (BSL Sweep)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bearish एलाइंड ✅"
+        elif bull_aligned and (low - float(prev2["high"])) >= (0.20 * atr):
+          in_trade, trade_type = True, "BUY"
+          entry_setup = "मजबूत FVG गैप (Bullish FVG)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bullish एलाइंड ✅"
+        elif bear_aligned and (float(prev2["low"]) - high) >= (0.20 * atr):
+          in_trade, trade_type = True, "SELL"
+          entry_setup = "मजबूत FVG गैप (Bearish FVG)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bearish एलाइंड ✅"
+        elif bull_aligned and close > sh and close > open_p:
+          in_trade, trade_type = True, "BUY"
+          entry_setup = "कन्फर्म ब्रेकआउट (Bullish BOS)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bullish एलाइंड ✅"
+        elif bear_aligned and close < sl_lvl and close < open_p:
+          in_trade, trade_type = True, "SELL"
+          entry_setup = "कन्फर्म ब्रेकडाउन (Bearish BOS)"
+          alignment_tag = "1H + Day Open + EMA9/20 Bearish एलाइंड ✅"
 
-        # --- SELL SIDE (सबसे सुरक्षित से क्रमवार) ---
-        elif (
-            downtrend
-            and high > sh
-            and close < float(prev1["low"])
-            and close < open_p
-        ):
-          in_trade, trade_type, entry_setup = (
-              True,
-              "SELL",
-              "सुरक्षित लिक्विडिटी स्वीप (BSL Sweep)",
-          )
-        elif downtrend and bear_fvg_size >= (0.35 * atr) and close < open_p:
-          in_trade, trade_type, entry_setup = (
-              True,
-              "SELL",
-              "मजबूत FVG गैप (Bearish FVG)",
-          )
-        elif downtrend and bear_bos_retest:
-          in_trade, trade_type, entry_setup = (
-              True,
-              "SELL",
-              "रीटेस्ट माइक्रो-ब्रेकडाउन (Bearish BOS Retest)",
-          )
+        # डेली 3+ ट्रेड लक्ष्य के लिए ट्रेंड-एलाइंड पुलबैक एंट्री
+        elif trades_today < self.min_daily_trades:
+          if bull_aligned and close > open_p:
+            in_trade, trade_type = True, "BUY"
+            entry_setup = "ट्रेंड-एलाइंड पुलबैक (Bullish Continuation)"
+            alignment_tag = "1H + Day Open + EMA9/20 Bullish एलाइंड ✅"
+          elif bear_aligned and close < open_p:
+            in_trade, trade_type = True, "SELL"
+            entry_setup = "ट्रेंड-एलाइंड पुलबैक (Bearish Continuation)"
+            alignment_tag = "1H + Day Open + EMA9/20 Bearish एलाइंड ✅"
 
         if in_trade:
           total_trades += 1
+          daily_trade_counter[curr_date] += 1
           entry_price = close
           be_moved = False
           if trade_type == "BUY":
-            # स्ट्रक्चर स्विंग लो और 1.5x ATR दोनों से नीचे सुरक्षित SL
-            sl_price = min(entry_price - sl_dist, sl_lvl - (0.4 * atr))
+            # सुधार 1: 5-कैंडल स्विंग लो और 1.45x ATR के बाहर सुरक्षित SL (Wick Hunt से बचाव)
+            sl_price = min(entry_price - sl_dist, sl_lvl - (0.35 * atr))
             tp_price = entry_price + tp_dist
           else:
-            sl_price = max(entry_price + sl_dist, sh + (0.4 * atr))
+            sl_price = max(entry_price + sl_dist, sh + (0.35 * atr))
             tp_price = entry_price - tp_dist
           entry_time = curr_time
 
-    last_close = float(data["close"].iloc[-1])
-    last_ema20 = float(data["ema_20"].iloc[-1])
-    live_signal = "BUY (खरीदें)" if last_close >= last_ema20 else "SELL (बेचें)"
+    last_row = data.iloc[-1]
+    last_close = float(last_row["close"])
+    last_day_open = float(last_row["day_open"])
+    last_ema20 = float(last_row["ema_20"])
+    last_htf_bull = bool(last_row["htf_bull"])
+    last_htf_bear = bool(last_row["htf_bear"])
+
+    if last_htf_bull and last_close >= last_day_open and last_close > last_ema20:
+      live_signal = "BUY (सभी TF Bullish एलाइंड ✅)"
+    elif (
+        last_htf_bear and last_close <= last_day_open and last_close < last_ema20
+    ):
+      live_signal = "SELL (सभी TF Bearish एलाइंड ✅)"
+    else:
+      live_signal = "WAIT (सुरक्षित सेटअप की प्रतीक्षा ⏳)"
+
+    active_days = max(1, len([d for d, c in daily_trade_counter.items() if c > 0]))
 
     return {
         "total_trades": total_trades,
         "target_hits": target_hits,
         "sl_hits": sl_hits,
         "be_saves": be_saves,
-        "live_signal": live_signal,
-        "sl_reason_counts": sl_reason_counts,
-        "setup_sl_counts": setup_sl_counts,
-        "logs": pd.DataFrame(trade_logs),
-    }
-
-
-# ==========================================
-# 4. CLEAN MOBILE-FRIENDLY STREAMLIT UI
-# ==========================================
-st.title("🛡️ अल्ट्रा-सेफ ICT बैकटेस्ट (सभी सेटअप सुधरे हुए)")
-
-with st.sidebar:
-  st.header("⚙️ इंडेक्स और सुरक्षा सेटिंग्स")
-  category = st.selectbox(
-      "1. मार्केट श्रेणी चुनें", list(MARKET_SYMBOLS.keys())
-  )
-  selected_name = st.selectbox(
-      "2. इंडेक्स या स्टॉक चुनें", list(MARKET_SYMBOLS[category].keys())
-  )
-  symbol = MARKET_SYMBOLS[category][selected_name]
-
-  custom_symbol = st.text_input("या कस्टम सिंबल डालें (वैकल्पिक)", "")
-  if custom_symbol.strip() != "":
-    symbol = custom_symbol.strip().upper()
-    selected_name = symbol
-
-  tf_choice = st.selectbox(
-      "3. टाइमफ्रेम और अवधि चुनें",
-      [
-          "10 साल - Daily (1d)",
-          "2 साल - Hourly (1h)",
-          "60 दिन - 15 Min (15m)",
-          "5 साल - Daily (1d)",
-      ],
-      index=0,
-  )
-
-  if "10 साल" in tf_choice:
-    period, interval = "10y", "1d"
-  elif "2 साल" in tf_choice:
-    period, interval = "730d", "1h"
-  elif "60 दिन" in tf_choice:
-    period, interval = "60d", "15m"
-  else:
-    period, interval = "5y", "1d"
-
-  sl_buffer = st.slider(
-      "4. SL सुरक्षा बफर (विक हंटिंग से बचाव)", 1.1, 2.2, 1.5, step=0.05
-  )
-  tp_target = st.slider(
-      "5. टारगेट दूरी (Target Multiplier)", 0.8, 2.0, 1.3, step=0.05
-  )
-  candles_per_page = st.slider("6. चार्ट पर एक पेज में कैंडल्स", 50, 500, 150)
-
-run_clicked = st.button(
-    "🚀 अल्ट्रा-सेफ बैकटेस्ट चलाएं (Run)",
-    type="primary",
-    use_container_width=True,
-)
-
-if run_clicked:
-  st.session_state["run_active"] = True
-
-if st.session_state.get("run_active", False):
-  with st.spinner(
-      f"{selected_name} ({symbol}) पर सभी सुधरे हुए सेटअप्स के साथ बैकटेस्ट चल"
-      " रहा है..."
-  ):
-    df = fetch_historical_data(symbol, period=period, interval=interval)
-
-  if not df.empty and len(df) > 20:
-    engine = UltraSafeICTEngine(sl_mult=sl_buffer, tp_mult=tp_target)
-    result = engine.run_backtest(df)
-
-    st.success(f"✅ {selected_name} ({symbol}) का अल्ट्रा-सेफ बैकटेस्ट पूरा हुआ!")
-
-    # 1. मुख्य संख्या (केवल संख्या - बिना परसेंटेज)
-    st.subheader("🔢 बैकटेस्ट परिणाम (कुल संख्या)")
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("कुल ट्रेड की संख्या", result["total_trades"])
-    col2.metric("टारगेट / सेफ हिट ✅", result["target_hits"])
-    col3.metric("SL हिट संख्या ❌", result["sl_hits"])
-    col4.metric("वर्तमान सिग्नल", result["live_signal"])
-
-    st.info(
-        "🛡️ **Break-Even Shield सुरक्षा:** इस बैकटेस्ट में कुल"
-        f" **{result['be_saves']}** ट्रेड्स को ब्रेक-ईवन सुरक्षा ने SL कटने से बचाया है।"
-    )
-
-    st.divider()
-
-    # 2. बचे हुए SL हिट होने का कारण (पूरी तरह हिंदी में)
-    st.subheader("🔍 बचे हुए SL हिट होने का विश्लेषण (हिंदी में)")
-    c_left, c_right = st.columns(2)
-
-    with c_left:
-      st.write("**1. किस वजह से SL हिट हुए (कारण और संख्या):**")
-      if result["sl_reason_counts"]:
-        reason_df = pd.DataFrame(
-            list(result["sl_reason_counts"].items()),
-            columns=["SL हिट होने का कारण", "SL हिट संख्या"],
-        ).sort_values(by="SL हिट संख्या", ascending=False)
-        st.dataframe(reason_df, use_container_width=True, hide_index=True)
-      else:
-        st.success("कोई SL हिट नहीं हुआ!")
-
-    with c_right:
-      st.write("**2. किस एंट्री सेटअप में SL कटे (सेटअप के अनुसार संख्या):**")
-      if result["setup_sl_counts"]:
-        setup_df = pd.DataFrame(
-            list(result["setup_sl_counts"].items()),
-            columns=["एंट्री सेटअप का नाम", "SL हिट संख्या"],
-        ).sort_values(by="SL हिट संख्या", ascending=False)
-        st.dataframe(setup_df, use_container_width=True, hide_index=True)
-
-    st.divider()
-
-    # 3. मोबाइल-फ्रेंडली कार्ड व्यू
-    if not result["logs"].empty:
-      st.subheader("📋 ट्रेड्स और पूरा हिंदी विवरण")
-      filter_option = st.radio(
-          "कौन से ट्रेड देखना चाहते हैं?",
-          [
-              "सभी ट्रेड (All Trades)",
-              "केवल SL हिट हुए ट्रेड (Only SL Hits ❌)",
-              "केवल टारगेट हिट ट्रेड (Only Target Hits ✅)",
-          ],
-          horizontal=True,
-      )
-      logs_df = result["logs"].iloc[::-1]
-      if "Only SL Hits" in filter_option:
-        logs_df = logs_df[logs_df["परिणाम"] == "SL हिट ❌"]
-      elif "Only Target Hits" in filter_option:
-        logs_df = logs_df[logs_df["परिणाम"].str.contains("टारगेट")]
-
-      for idx, r in logs_df.head(40).iterrows():
-        icon = "❌" if "SL" in r["परिणाम"] else "✅"
-        with st.expander(
-            f"{icon} {r['दिशा']} | {r['एंट्री सेटअप']} ({r['निकास समय']})",
-            expanded=("SL" in r["परिणाम"]),
-        ):
-          st.write(
-              f"**एंट्री भाव:** {r['एंट्री भाव']}  |  **निकास भाव:**"
-              f" {r['निकास भाव']}"
-          )
-          st.write(f"**परिणाम:** {r['परिणाम']}")
-          if "SL" in r["परिणाम"]:
-            st.warning(f"**कारण:** {r['SL कारण']}")
-          else:
-            st.success(f"**स्थिति:** {r['SL कारण']}")
-
-    st.divider()
-
-    # 4. चार्ट (Pagination के साथ)
-    st.subheader(f"📈 {selected_name} प्राइस चार्ट (कुल {len(df)} कैंडल्स)")
-    total_pages = max(1, (len(df) - 1) // candles_per_page + 1)
-    page = st.number_input(
-        f"चार्ट पेज चुनें (1 से {total_pages} तक - {total_pages} सबसे नया है):",
-        min_value=1,
-        max_value=total_pages,
-        value=total_pages,
-    )
-
-    start_idx = (page - 1) * candles_per_page
-    end_idx = min(start_idx + candles_per_page, len(df))
-    page_df = df.iloc[start_idx:end_idx]
-
-    fig = go.Figure(
-        data=[
-            go.Candlestick(
-                x=page_df.index,
-                open=page_df["open"],
-                high=page_df["high"],
-                low=page_df["low"],
-                close=page_df["close"],
-                name=selected_name,
-            )
-        ]
-    )
-    fig.update_layout(
-        xaxis_rangeslider_visible=False,
-        height=450,
-        template="plotly_dark",
-        title=f"{selected_name} ({symbol}) चार्ट (पेज {page}/{total_pages})",
-    )
-    st.plotly_chart(fig, use_container_width=True)
-  else:
-    st.error(
-        f"⚠️ {selected_name} ({symbol}) के लिए डेटा उपलब्ध नहीं है। कृपया दूसरा"
-        " इंडेक्स चुनें।"
-    )
-else:
-  st.info(
-      "बाएं तरफ़ साइडबार से अपना इंडेक्स चुनें और ऊपर **'🚀 अल्ट्रा-सेफ बैकटेस्ट"
-      " चलाएं (Run)'** बटन दबाएं।"
-  )
