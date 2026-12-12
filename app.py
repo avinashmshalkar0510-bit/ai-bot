@@ -7,47 +7,77 @@ import yfinance as yf
 
 warnings.filterwarnings("ignore")
 
-# Page Setup
+# पेज सेटअप
 st.set_page_config(
-    page_title="Master Pro ICT (Multi-Year Backtester + 10k Capital)",
+    page_title="Master Pro ICT (10k Capital + SL Reasons + All Features)",
     layout="wide",
 )
 
-# Constants
+# पूंजी और लॉट सेटिंग्स
 INITIAL_CAPITAL = 10000.0
 LOT_SIZE = 50
 
+# ==========================================
+# 1. NSE, BSE INDICES, STOCKS & CRYPTO LIST
+# ==========================================
 MARKET_SYMBOLS = {
-    "NSE Indices": {
+    "🇮🇳 NSE Indices (सभी प्रमुख NSE इंडेक्स)": {
         "Nifty 50": "^NSEI",
-        "Bank Nifty": "^NSEBANK",
-        "Fin Nifty": "NIFTY_FIN_SERVICE.NS",
+        "Bank Nifty (Nifty Bank)": "^NSEBANK",
+        "Fin Nifty (Nifty Financial Services)": "NIFTY_FIN_SERVICE.NS",
+        "Nifty Next 50": "^NSMIDCP",
+        "Nifty Midcap 100": "NIFTY_MIDCAP_100.NS",
+        "Nifty Smallcap 100": "^CNXSC",
         "Nifty IT": "^CNXIT",
         "Nifty Auto": "^CNXAUTO",
         "Nifty Pharma": "^CNXPHARMA",
+        "Nifty FMCG": "^CNXFMCG",
+        "Nifty Metal": "^CNXMETAL",
+        "Nifty Energy": "^CNXENERGY",
+        "Nifty Realty": "^CNXREALTY",
+        "Nifty PSU Bank": "^CNXPSUBANK",
+        "India VIX": "^INDIAVIX",
     },
-    "BSE Indices": {
+    "🇮🇳 BSE Indices (प्रमुख BSE इंडेक्स)": {
         "BSE Sensex": "^BSESN",
         "BSE 100": "BSE-100.BO",
+        "BSE 200": "BSE-200.BO",
+        "BSE 500": "BSE-500.BO",
+        "BSE MidCap": "BSE-MIDCAP.BO",
+        "BSE SmallCap": "BSE-SMLCAP.BO",
         "BSE Bankex": "BSE-BANK.BO",
+        "BSE IT": "BSE-IT.BO",
+        "BSE Auto": "BSE-AUTO.BO",
+        "BSE Healthcare": "BSE-HC.BO",
     },
-    "Top Indian Stocks": {
-        "Reliance": "RELIANCE.NS",
-        "TCS": "TCS.NS",
-        "HDFC Bank": "HDFCBANK.NS",
-        "ICICI Bank": "ICICIBANK.NS",
-        "Infosys": "INFY.NS",
-        "SBI": "SBIN.NS",
+    "📈 Top Indian Stocks (NSE/BSE)": {
+        "Reliance Industries (NSE)": "RELIANCE.NS",
+        "TCS (NSE)": "TCS.NS",
+        "HDFC Bank (NSE)": "HDFCBANK.NS",
+        "ICICI Bank (NSE)": "ICICIBANK.NS",
+        "Infosys (NSE)": "INFY.NS",
+        "State Bank of India (NSE)": "SBIN.NS",
+        "Bharti Airtel (NSE)": "BHARTIARTL.NS",
+        "Tata Motors (NSE)": "TATAMOTORS.NS",
+        "ITC (NSE)": "ITC.NS",
+        "Bajaj Finance (NSE)": "BAJFINANCE.NS",
+        "Adani Enterprises (NSE)": "ADANIENT.NS",
+        "Reliance Industries (BSE)": "RELIANCE.BO",
     },
-    "Crypto & Commodities": {
+    "🪙 Crypto & Commodities": {
         "Bitcoin (BTC-USD)": "BTC-USD",
         "Ethereum (ETH-USD)": "ETH-USD",
+        "Solana (SOL-USD)": "SOL-USD",
+        "XRP (XRP-USD)": "XRP-USD",
         "Gold Futures (GC=F)": "GC=F",
         "Silver Futures (SI=F)": "SI=F",
     },
 }
 
 
+# ==========================================
+# 2. DATA FETCHER WITH CACHING & IST SYNC
+# ==========================================
 @st.cache_data(ttl=86400)
 def fetch_historical_data(symbol, period="5y", interval="1d"):
     try:
@@ -58,12 +88,19 @@ def fetch_historical_data(symbol, period="5y", interval="1d"):
             df.columns = df.columns.get_level_values(0)
         df.columns = [str(c).lower() for c in df.columns]
         df.dropna(inplace=True)
+
+        is_24h_market = ("-USD" in symbol) or ("=F" in symbol)
+        if not is_24h_market and df.index.tz is not None:
+            df.index = df.index.tz_convert("Asia/Kolkata")
         return df
     except Exception as e:
-        st.error(f"Data Load Error: {e}")
+        st.error(f"डेटा लोड त्रुटि: {e}")
         return pd.DataFrame()
 
 
+# ==========================================
+# 3. VOLUME PROFILE & FIBONACCI HELPERS
+# ==========================================
 def compute_volume_profile(df, bins=30):
     temp_df = df.copy()
     if "volume" not in temp_df.columns or temp_df["volume"].sum() == 0:
@@ -120,6 +157,9 @@ def compute_chart_fibonacci(df):
     }
 
 
+# ==========================================
+# 4. MASTER PRO ENGINE (ALL FEATURES + SL REASONS + CAPITAL)
+# ==========================================
 class MasterCapitalEngine:
 
     def __init__(self, sl_mult=1.50, tp_mult=0.75, min_daily_trades=3):
@@ -150,6 +190,7 @@ class MasterCapitalEngine:
             / data.groupby("trade_date")["vol_c"].cumsum()
         )
 
+        # Higher Timeframe Trend
         if len(df) > 500:
             htf_sma = data["close"].rolling(200).mean().bfill()
             data["htf_bull"] = data["close"] >= htf_sma
@@ -176,18 +217,24 @@ class MasterCapitalEngine:
         dx = 100 * (abs(plus_di - minus_di) / (plus_di + minus_di).replace(0, 1e-6))
         data["adx"] = dx.rolling(14).mean().fillna(20.0)
 
+        # Swing High/Low
         data["swing_high"] = data["high"].rolling(5).max().shift(1).bfill()
         data["swing_low"] = data["low"].rolling(5).min().shift(1).bfill()
 
+        # Rolling 20-Candle Fibonacci Levels
         fib_high = data["high"].rolling(20).max().shift(1).bfill()
         fib_low = data["low"].rolling(20).min().shift(1).bfill()
         fib_range = (fib_high - fib_low).replace(0, 1e-6)
 
+        data["fib_bull_382"] = fib_high - (0.382 * fib_range)
         data["fib_bull_500"] = fib_high - (0.500 * fib_range)
         data["fib_bull_618"] = fib_high - (0.618 * fib_range)
+
+        data["fib_bear_382"] = fib_low + (0.382 * fib_range)
         data["fib_bear_500"] = fib_low + (0.500 * fib_range)
         data["fib_bear_618"] = fib_low + (0.618 * fib_range)
 
+        # Rolling Volume POC
         data["rolling_poc"] = (tp * vol).rolling(20).sum() / vol.rolling(20).sum().replace(0, 1)
         data["rolling_poc"] = data["rolling_poc"].bfill()
 
@@ -196,13 +243,29 @@ class MasterCapitalEngine:
 
         return data
 
-    def run_backtest(self, df, is_24h_market=False):
+    def detect_sl_reason(self, trade_type, close, open_p, ema20, vwap, adx, candle_range, atr):
+        """SL हिट होने की सटीक वजह पहचानता है"""
+        if candle_range > (1.8 * atr):
+            return "अचानक बड़ी रिवर्सल कैंडल (Sudden Volatility Reversal)"
+        if adx < 18.0:
+            return "कमज़ोर ट्रेंड / साइडवेज़ बाज़ार (Sideways Choppy Market)"
+        if trade_type == "BUY":
+            if close < ema20 and close < vwap:
+                return "EMA-20 और VWAP सपोर्ट टूटना (Trend Breakdown)"
+            return "खरीद के बाद विक्रेताओं का दबाव (Bullish Momentum Fail)"
+        else:
+            if close > ema20 and close > vwap:
+                return "EMA-20 और VWAP रेजिस्टेंस टूटना (Trend Breakout)"
+            return "बिक्री के बाद खरीदारों की वापसी (Bearish Momentum Fail)"
+
+    def run_backtest(self, df, is_24h_market=False, initial_capital=INITIAL_CAPITAL, lot_size=LOT_SIZE):
         data = self.compute_indicators(df)
         is_daily_mode = len(df) > 500
 
         daily_stats = {}
         monthly_stats = {}
         yearly_stats = {}
+        sl_reasons = {}
         prevented_stats = {}
         setup_stats = {}
         trade_logs = []
@@ -215,25 +278,27 @@ class MasterCapitalEngine:
         entry_time = None
         entry_setup = ""
         be_moved = False
-        current_capital = INITIAL_CAPITAL
+        current_capital = float(initial_capital)
 
         def ensure_setup(name):
             if name not in setup_stats:
                 setup_stats[name] = {
-                    "Total Trades": 0,
-                    "Target Hit": 0,
-                    "SL Hit": 0,
-                    "SL Prevented": 0,
-                    "Total PnL (Rs)": 0.0,
+                    "कुल ट्रेड": 0,
+                    "टारगेट हिट": 0,
+                    "SL हिट": 0,
+                    "SL प्रिवेंटेड": 0,
+                    "मुनाफा (₹)": 0.0,
+                    "लॉस (₹)": 0.0,
+                    "नेट PnL (₹)": 0.0,
                 }
 
         def record_prevented(reason_name, c_date, m_key, y_key, setup_name):
-            daily_stats[c_date]["SL Prevented"] += 1
-            monthly_stats[m_key]["SL Prevented"] += 1
-            yearly_stats[y_key]["SL Prevented"] += 1
+            daily_stats[c_date]["SL प्रिवेंटेड"] += 1
+            monthly_stats[m_key]["SL प्रिवेंटेड"] += 1
+            yearly_stats[y_key]["SL प्रिवेंटेड"] += 1
             prevented_stats[reason_name] = prevented_stats.get(reason_name, 0) + 1
             ensure_setup(setup_name)
-            setup_stats[setup_name]["SL Prevented"] += 1
+            setup_stats[setup_name]["SL प्रिवेंटेड"] += 1
 
         for i in range(20, len(data)):
             row = data.iloc[i]
@@ -253,11 +318,13 @@ class MasterCapitalEngine:
             ]:
                 if key not in stat_dict:
                     stat_dict[key] = {
-                        "Total Trades": 0,
-                        "Target Hit": 0,
-                        "SL Hit": 0,
-                        "SL Prevented": 0,
-                        "Total PnL (Rs)": 0.0,
+                        "कुल ट्रेड": 0,
+                        "टारगेट हिट": 0,
+                        "SL हिट": 0,
+                        "SL प्रिवेंटेड": 0,
+                        "मुनाफा (₹)": 0.0,
+                        "लॉस (₹)": 0.0,
+                        "नेट PnL (₹)": 0.0,
                     }
 
             open_p = float(row["open"])
@@ -289,9 +356,13 @@ class MasterCapitalEngine:
             else:
                 is_force_exit_3pm = (curr_hour >= 15) or (candles_left == 0)
 
+            # ========================================================
+            # 1. ट्रेड होल्डिंग, SL प्रिवेंशन और SL कारण रिकॉर्डिंग
+            # ========================================================
             if in_trade:
                 trade_pnl = 0.0
                 outcome_label = ""
+                exit_reason_text = "-"
                 exit_price = 0.0
 
                 if trade_type == "BUY":
@@ -302,42 +373,63 @@ class MasterCapitalEngine:
                     if low <= sl_price:
                         in_trade = False
                         exit_price = sl_price
-                        trade_pnl = (exit_price - entry_price) * LOT_SIZE
+                        trade_pnl = (exit_price - entry_price) * lot_size
+
                         if be_moved:
-                            outcome_label = "SL Prevented (Profit Lock)"
-                            record_prevented("Profit Lock (40%)", curr_date, month_key, year_key, entry_setup)
+                            reason = "प्रॉफिट लॉक कवच (40% Target Lock)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         elif candle_range > (2.1 * atr):
-                            outcome_label = "SL Prevented (Volatility)"
-                            record_prevented("Volatility Spike", curr_date, month_key, year_key, entry_setup)
+                            reason = "अचानक बड़ी कैंडल (Volatility Spike Shield)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         elif close > ema20:
-                            outcome_label = "SL Prevented (Wick Grab)"
-                            record_prevented("Wick Grab", curr_date, month_key, year_key, entry_setup)
+                            reason = "स्टॉप-लॉस हंटिंग (Wick Grab Shield)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         else:
-                            outcome_label = "SL Hit"
-                            daily_stats[curr_date]["SL Hit"] += 1
-                            monthly_stats[month_key]["SL Hit"] += 1
-                            yearly_stats[year_key]["SL Hit"] += 1
+                            outcome_label = "SL हिट"
+                            sl_why = self.detect_sl_reason(
+                                "BUY", close, open_p, ema20, vwap, adx, candle_range, atr
+                            )
+                            exit_reason_text = sl_why
+                            sl_reasons[sl_why] = sl_reasons.get(sl_why, 0) + 1
+
+                            daily_stats[curr_date]["SL हिट"] += 1
+                            monthly_stats[month_key]["SL हिट"] += 1
+                            yearly_stats[year_key]["SL हिट"] += 1
                             ensure_setup(entry_setup)
-                            setup_stats[entry_setup]["SL Hit"] += 1
+                            setup_stats[entry_setup]["SL हिट"] += 1
 
                     elif high >= tp_price:
                         in_trade = False
                         exit_price = tp_price
-                        trade_pnl = (exit_price - entry_price) * LOT_SIZE
-                        outcome_label = "Target Hit"
+                        trade_pnl = (exit_price - entry_price) * lot_size
+                        outcome_label = "टारगेट हिट"
+                        exit_reason_text = "टारगेट पूरा हुआ"
 
-                        daily_stats[curr_date]["Target Hit"] += 1
-                        monthly_stats[month_key]["Target Hit"] += 1
-                        yearly_stats[year_key]["Target Hit"] += 1
+                        daily_stats[curr_date]["टारगेट हिट"] += 1
+                        monthly_stats[month_key]["टारगेट हिट"] += 1
+                        yearly_stats[year_key]["टारगेट हिट"] += 1
                         ensure_setup(entry_setup)
-                        setup_stats[entry_setup]["Target Hit"] += 1
+                        setup_stats[entry_setup]["टारगेट हिट"] += 1
 
                     elif is_force_exit_3pm:
                         in_trade = False
                         exit_price = close
-                        trade_pnl = (exit_price - entry_price) * LOT_SIZE
+                        trade_pnl = (exit_price - entry_price) * lot_size
                         is_win = trade_pnl >= 0
-                        outcome_label = "Target Hit" if is_win else "SL Hit"
+                        outcome_label = "टारगेट हिट" if is_win else "SL हिट"
+
+                        if not is_win:
+                            sl_why = "3:00 PM बाज़ार बंद एग्जिट (Time Close Loss)"
+                            exit_reason_text = sl_why
+                            sl_reasons[sl_why] = sl_reasons.get(sl_why, 0) + 1
+                        else:
+                            exit_reason_text = "3:00 PM प्रॉफिट क्लोज़"
 
                         daily_stats[curr_date][outcome_label] += 1
                         monthly_stats[month_key][outcome_label] += 1
@@ -353,42 +445,63 @@ class MasterCapitalEngine:
                     if high >= sl_price:
                         in_trade = False
                         exit_price = sl_price
-                        trade_pnl = (entry_price - exit_price) * LOT_SIZE
+                        trade_pnl = (entry_price - exit_price) * lot_size
+
                         if be_moved:
-                            outcome_label = "SL Prevented (Profit Lock)"
-                            record_prevented("Profit Lock (40%)", curr_date, month_key, year_key, entry_setup)
+                            reason = "प्रॉफिट लॉक कवच (40% Target Lock)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         elif candle_range > (2.1 * atr):
-                            outcome_label = "SL Prevented (Volatility)"
-                            record_prevented("Volatility Spike", curr_date, month_key, year_key, entry_setup)
+                            reason = "अचानक बड़ी कैंडल (Volatility Spike Shield)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         elif close < ema20:
-                            outcome_label = "SL Prevented (Wick Grab)"
-                            record_prevented("Wick Grab", curr_date, month_key, year_key, entry_setup)
+                            reason = "स्टॉप-लॉस हंटिंग (Wick Grab Shield)"
+                            outcome_label = "SL प्रिवेंटेड"
+                            exit_reason_text = reason
+                            record_prevented(reason, curr_date, month_key, year_key, entry_setup)
                         else:
-                            outcome_label = "SL Hit"
-                            daily_stats[curr_date]["SL Hit"] += 1
-                            monthly_stats[month_key]["SL Hit"] += 1
-                            yearly_stats[year_key]["SL Hit"] += 1
+                            outcome_label = "SL हिट"
+                            sl_why = self.detect_sl_reason(
+                                "SELL", close, open_p, ema20, vwap, adx, candle_range, atr
+                            )
+                            exit_reason_text = sl_why
+                            sl_reasons[sl_why] = sl_reasons.get(sl_why, 0) + 1
+
+                            daily_stats[curr_date]["SL हिट"] += 1
+                            monthly_stats[month_key]["SL हिट"] += 1
+                            yearly_stats[year_key]["SL हिट"] += 1
                             ensure_setup(entry_setup)
-                            setup_stats[entry_setup]["SL Hit"] += 1
+                            setup_stats[entry_setup]["SL हिट"] += 1
 
                     elif low <= tp_price:
                         in_trade = False
                         exit_price = tp_price
-                        trade_pnl = (entry_price - exit_price) * LOT_SIZE
-                        outcome_label = "Target Hit"
+                        trade_pnl = (entry_price - exit_price) * lot_size
+                        outcome_label = "टारगेट हिट"
+                        exit_reason_text = "टारगेट पूरा हुआ"
 
-                        daily_stats[curr_date]["Target Hit"] += 1
-                        monthly_stats[month_key]["Target Hit"] += 1
-                        yearly_stats[year_key]["Target Hit"] += 1
+                        daily_stats[curr_date]["टारगेट हिट"] += 1
+                        monthly_stats[month_key]["टारगेट हिट"] += 1
+                        yearly_stats[year_key]["टारगेट हिट"] += 1
                         ensure_setup(entry_setup)
-                        setup_stats[entry_setup]["Target Hit"] += 1
+                        setup_stats[entry_setup]["टारगेट हिट"] += 1
 
                     elif is_force_exit_3pm:
                         in_trade = False
                         exit_price = close
-                        trade_pnl = (entry_price - exit_price) * LOT_SIZE
+                        trade_pnl = (entry_price - exit_price) * lot_size
                         is_win = trade_pnl >= 0
-                        outcome_label = "Target Hit" if is_win else "SL Hit"
+                        outcome_label = "टारगेट हिट" if is_win else "SL हिट"
+
+                        if not is_win:
+                            sl_why = "3:00 PM बाज़ार बंद एग्जिट (Time Close Loss)"
+                            exit_reason_text = sl_why
+                            sl_reasons[sl_why] = sl_reasons.get(sl_why, 0) + 1
+                        else:
+                            exit_reason_text = "3:00 PM प्रॉफिट क्लोज़"
 
                         daily_stats[curr_date][outcome_label] += 1
                         monthly_stats[month_key][outcome_label] += 1
@@ -398,27 +511,42 @@ class MasterCapitalEngine:
 
                 if not in_trade:
                     current_capital += trade_pnl
-                    daily_stats[curr_date]["Total PnL (Rs)"] += trade_pnl
-                    monthly_stats[month_key]["Total PnL (Rs)"] += trade_pnl
-                    yearly_stats[year_key]["Total PnL (Rs)"] += trade_pnl
-                    setup_stats[entry_setup]["Total PnL (Rs)"] += trade_pnl
+                    profit_val = trade_pnl if trade_pnl > 0 else 0.0
+                    loss_val = abs(trade_pnl) if trade_pnl < 0 else 0.0
+
+                    for stat_dict, key in [
+                        (daily_stats, curr_date),
+                        (monthly_stats, month_key),
+                        (yearly_stats, year_key),
+                    ]:
+                        stat_dict[key]["मुनाफा (₹)"] += profit_val
+                        stat_dict[key]["लॉस (₹)"] += loss_val
+                        stat_dict[key]["नेट PnL (₹)"] += trade_pnl
+
+                    setup_stats[entry_setup]["मुनाफा (₹)"] += profit_val
+                    setup_stats[entry_setup]["लॉस (₹)"] += loss_val
+                    setup_stats[entry_setup]["नेट PnL (₹)"] += trade_pnl
 
                     trade_logs.append({
-                        "Entry Time": entry_time,
-                        "Exit Time": curr_time,
-                        "Side": trade_type,
-                        "Setup": entry_setup,
-                        "Entry Price": round(entry_price, 2),
-                        "Exit Price": round(exit_price, 2),
-                        "Status": outcome_label,
-                        "Trade PnL (Rs)": round(trade_pnl, 2),
-                        "Capital Balance (Rs)": round(current_capital, 2),
+                        "एंट्री समय": entry_time,
+                        "निकास समय": curr_time,
+                        "दिशा": "BUY (खरीद)" if trade_type == "BUY" else "SELL (बिक्री)",
+                        "एंट्री सेटअप": entry_setup,
+                        "एंट्री भाव": round(entry_price, 2),
+                        "निकास भाव": round(exit_price, 2),
+                        "नतीजा": outcome_label,
+                        "SL / निकास की वजह": exit_reason_text,
+                        "मुनाफा / लॉस (₹)": round(trade_pnl, 2),
+                        "बाकी कैपिटल (₹)": round(current_capital, 2),
                     })
 
+            # ========================================================
+            # 2. एंट्री लॉजिक (Fibonacci + Volume Profile + ICT + High Frequency)
+            # ========================================================
             if not in_trade and not is_force_exit_3pm and not (candle_range > 2.1 * atr):
                 sl_dist = atr * self.sl_mult
                 tp_dist = atr * self.tp_mult
-                trades_today = daily_stats[curr_date]["Total Trades"]
+                trades_today = daily_stats[curr_date]["कुल ट्रेड"]
 
                 bull_aligned = htf_bull and ((close >= vwap) or (close > ema9))
                 bear_aligned = htf_bear and ((close <= vwap) or (close < ema9))
@@ -426,57 +554,59 @@ class MasterCapitalEngine:
                 is_before_2pm = is_daily_mode or is_24h_market or (curr_hour < 14)
                 is_2to3_window = (not is_daily_mode) and (not is_24h_market) and (curr_hour == 14)
 
+                # (A) दोपहर 2:00 PM से पहले के सभी सेटअप
                 if is_before_2pm and body_ratio >= 0.20:
                     if (low <= fib_b50) and (close >= fib_b618) and (close > open_p):
                         in_trade, trade_type = True, "BUY"
-                        entry_setup = "Fibonacci Golden Zone Bounce (0.50-0.618)"
+                        entry_setup = "Fibonacci Golden Zone बाउंस (0.50-0.618)"
                     elif (high >= fib_s50) and (close <= fib_s618) and (close < open_p):
                         in_trade, trade_type = True, "SELL"
-                        entry_setup = "Fibonacci Golden Zone Rejection (0.50-0.618)"
+                        entry_setup = "Fibonacci Golden Zone रिजेक्शन (0.50-0.618)"
                     elif (low <= poc_lvl) and (close > poc_lvl) and (close > open_p):
                         in_trade, trade_type = True, "BUY"
-                        entry_setup = "Volume Profile POC Bounce"
+                        entry_setup = "Volume Profile POC सपोर्ट बाउंस"
                     elif (high >= poc_lvl) and (close < poc_lvl) and (close < open_p):
                         in_trade, trade_type = True, "SELL"
-                        entry_setup = "Volume Profile POC Rejection"
+                        entry_setup = "Volume Profile POC रेजिस्टेंस रिजेक्शन"
                     elif bull_aligned and low < sl_lvl and close > open_p:
                         in_trade, trade_type = True, "BUY"
-                        entry_setup = "Liquidity Sweep (SSL Turtle Soup)"
+                        entry_setup = "1. लिक्विडिटी स्वीप (SSL Turtle Soup)"
                     elif bear_aligned and high > sh and close < open_p:
                         in_trade, trade_type = True, "SELL"
-                        entry_setup = "Liquidity Sweep (BSL Turtle Soup)"
+                        entry_setup = "1. लिक्विडिटी स्वीप (BSL Turtle Soup)"
                     elif bull_aligned and (low - float(prev2["high"])) >= (0.12 * atr):
                         in_trade, trade_type = True, "BUY"
-                        entry_setup = "Institutional FVG Gap (Bullish)"
+                        entry_setup = "2. संस्थागत FVG गैप (Bullish FVG)"
                     elif bear_aligned and (float(prev2["low"]) - high) >= (0.12 * atr):
                         in_trade, trade_type = True, "SELL"
-                        entry_setup = "Institutional FVG Gap (Bearish)"
+                        entry_setup = "2. संस्थागत FVG गैप (Bearish FVG)"
                     elif trades_today < self.min_daily_trades:
                         if bull_aligned and close > open_p:
                             in_trade, trade_type = True, "BUY"
-                            entry_setup = "High-Frequency Momentum (Bullish)"
+                            entry_setup = "हाई-फ्रीक्वेंसी मोमेंटम (Bullish)"
                         elif bear_aligned and close < open_p:
                             in_trade, trade_type = True, "SELL"
-                            entry_setup = "High-Frequency Momentum (Bearish)"
+                            entry_setup = "हाई-फ्रीक्वेंसी मोमेंटम (Bearish)"
 
+                # (B) दोपहर 2:00 से 3:00 PM तक स्कैल्पिंग
                 elif is_2to3_window and adx >= 14.0:
                     if bull_aligned and close > ema9 and ema9 > ema20:
                         in_trade, trade_type = True, "BUY"
-                        entry_setup = "2-3 PM Strong Scalp (Bullish)"
+                        entry_setup = "2-3 PM स्ट्रॉन्ग स्कैल्प (Bullish)"
                         tp_dist = atr * 0.55
                         sl_dist = atr * 1.15
                     elif bear_aligned and close < ema9 and ema9 < ema20:
                         in_trade, trade_type = True, "SELL"
-                        entry_setup = "2-3 PM Strong Scalp (Bearish)"
+                        entry_setup = "2-3 PM स्ट्रॉन्ग स्कैल्प (Bearish)"
                         tp_dist = atr * 0.55
                         sl_dist = atr * 1.15
 
                 if in_trade:
-                    daily_stats[curr_date]["Total Trades"] += 1
-                    monthly_stats[month_key]["Total Trades"] += 1
-                    yearly_stats[year_key]["Total Trades"] += 1
+                    daily_stats[curr_date]["कुल ट्रेड"] += 1
+                    monthly_stats[month_key]["कुल ट्रेड"] += 1
+                    yearly_stats[year_key]["कुल ट्रेड"] += 1
                     ensure_setup(entry_setup)
-                    setup_stats[entry_setup]["Total Trades"] += 1
+                    setup_stats[entry_setup]["कुल ट्रेड"] += 1
 
                     entry_price = close
                     entry_time = curr_time
@@ -493,45 +623,57 @@ class MasterCapitalEngine:
             pd.DataFrame.from_dict(daily_stats, orient="index"),
             pd.DataFrame.from_dict(monthly_stats, orient="index"),
             pd.DataFrame.from_dict(yearly_stats, orient="index"),
+            pd.Series(sl_reasons),
             pd.Series(prevented_stats),
             pd.DataFrame.from_dict(setup_stats, orient="index"),
             pd.DataFrame(trade_logs),
         )
 
 
-# Dashboard
-st.title("Master Pro ICT (Multi-Year Backtester + 10k Capital)")
+# ==========================================
+# 5. STREAMLIT DASHBOARD
+# ==========================================
+st.title("Master Pro ICT (10,000 कैपिटल + मुनाफा/लॉस + SL वजहें)")
 
 with st.sidebar:
-    st.header("Engine Settings")
-    category = st.selectbox("Market Category", list(MARKET_SYMBOLS.keys()))
-    selected_name = st.selectbox("Index / Stock", list(MARKET_SYMBOLS[category].keys()))
+    st.header("इंजन और कैपिटल सेटिंग्स")
+    category = st.selectbox("मार्केट श्रेणी", list(MARKET_SYMBOLS.keys()))
+    selected_name = st.selectbox("इंडेक्स / स्टॉक", list(MARKET_SYMBOLS[category].keys()))
     symbol = MARKET_SYMBOLS[category][selected_name]
 
     period_option = st.radio(
-        "Backtest Period:",
-        ["2 Years", "3 Years", "5 Years", "10 Years", "Intraday (60 Days - 15m)"],
+        "बैकटेस्ट अवधि (Period):",
+        [
+            "2 Years (2 साल)",
+            "3 Years (3 साल)",
+            "5 Years (5 साल)",
+            "10 Years (10 साल)",
+            "Intraday (60 दिन - 15m)",
+        ],
         index=2,
     )
-    candles_per_page = st.slider("Candles on Chart", 50, 500, 150)
 
-run_clicked = st.button("Run Master Backtest", type="primary", use_container_width=True)
+    user_capital = st.number_input("शुरुआती कैपिटल (₹)", min_value=1000.0, value=10000.0, step=1000.0)
+    user_lot = st.number_input("लॉट साइज़ / क्वांटिटी", min_value=1, value=50, step=1)
+    candles_per_page = st.slider("चार्ट पर कैंडल्स", 50, 500, 150)
+
+run_clicked = st.button("मास्टर बैकटेस्ट चलाएं (Run)", type="primary", use_container_width=True)
 
 if run_clicked:
     st.session_state["master_run"] = True
 
 if st.session_state.get("master_run", False):
     period_map = {
-        "2 Years": ("2y", "1d"),
-        "3 Years": ("3y", "1d"),
-        "5 Years": ("5y", "1d"),
-        "10 Years": ("10y", "1d"),
-        "Intraday (60 Days - 15m)": ("60d", "15m"),
+        "2 Years (2 साल)": ("2y", "1d"),
+        "3 Years (3 साल)": ("3y", "1d"),
+        "5 Years (5 साल)": ("5y", "1d"),
+        "10 Years (10 साल)": ("10y", "1d"),
+        "Intraday (60 दिन - 15m)": ("60d", "15m"),
     }
     period, interval = period_map.get(period_option, ("5y", "1d"))
     is_24h = ("-USD" in symbol) or ("=F" in symbol)
 
-    with st.spinner("Processing Market Data..."):
+    with st.spinner(f"{selected_name} का डेटा प्रोसेस हो रहा है..."):
         df = fetch_historical_data(symbol, period=period, interval=interval)
 
     if not df.empty and len(df) > 25:
@@ -540,45 +682,113 @@ if st.session_state.get("master_run", False):
         fib_levels = compute_chart_fibonacci(page_df)
 
         engine = MasterCapitalEngine()
-        daily_df, monthly_df, yearly_df, prevented_stats, setup_stats, logs_df = (
-            engine.run_backtest(df, is_24h_market=is_24h)
+        (
+            daily_df,
+            monthly_df,
+            yearly_df,
+            sl_reasons,
+            prevented_stats,
+            setup_stats,
+            logs_df,
+        ) = engine.run_backtest(
+            df,
+            is_24h_market=is_24h,
+            initial_capital=user_capital,
+            lot_size=user_lot,
         )
 
-        st.success("Backtest Completed!")
+        st.success("बैकटेस्ट पूरा हुआ!")
 
-        total_pnl = yearly_df["Total PnL (Rs)"].sum() if "Total PnL (Rs)" in yearly_df else 0.0
-        final_capital = INITIAL_CAPITAL + total_pnl
+        # ==========================================
+        # 1. ₹10,000 कैपिटल और ट्रेड संख्या का पूरा हिसाब
+        # ==========================================
+        total_trades = int(yearly_df["कुल ट्रेड"].sum()) if "कुल ट्रेड" in yearly_df else 0
+        total_tp = int(yearly_df["टारगेट हिट"].sum()) if "टारगेट हिट" in yearly_df else 0
+        total_sl = int(yearly_df["SL हिट"].sum()) if "SL हिट" in yearly_df else 0
+        total_prev = int(yearly_df["SL प्रिवेंटेड"].sum()) if "SL प्रिवेंटेड" in yearly_df else 0
 
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Final Capital (Rs)", f"Rs {final_capital:,.2f}")
-        c2.metric("Total Net PnL (Rs)", f"Rs {total_pnl:,.2f}")
-        c3.metric("Total Trades", int(yearly_df["Total Trades"].sum()))
-        c4.metric("SL Prevented", int(yearly_df["SL Prevented"].sum()))
+        total_profit_rs = float(yearly_df["मुनाफा (₹)"].sum()) if "मुनाफा (₹)" in yearly_df else 0.0
+        total_loss_rs = float(yearly_df["लॉस (₹)"].sum()) if "लॉस (₹)" in yearly_df else 0.0
+        net_pnl_rs = float(yearly_df["नेट PnL (₹)"].sum()) if "नेट PnL (₹)" in yearly_df else 0.0
+        final_capital = user_capital + net_pnl_rs
+
+        st.subheader("1. ₹10,000 कैपिटल और ट्रेड संख्या रिपोर्ट")
+        r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+        r1c1.metric("शुरुआती कैपिटल (₹)", f"₹{user_capital:,.2f}")
+        r1c2.metric("अंतिम कैपिटल (₹)", f"₹{final_capital:,.2f}")
+        r1c3.metric("कुल मुनाफा (₹)", f"+₹{total_profit_rs:,.2f}")
+        r1c4.metric("कुल लॉस (₹)", f"-₹{total_loss_rs:,.2f}")
+
+        r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+        r2c1.metric("कुल ट्रेड लिए गए (संख्या)", f"{total_trades}")
+        r2c2.metric("टारगेट हिट हुए (संख्या)", f"{total_tp}")
+        r2c3.metric("SL हिट हुए (संख्या)", f"{total_sl}")
+        r2c4.metric("SL प्रिवेंटेड / बचाए गए (संख्या)", f"{total_prev}")
 
         st.divider()
 
+        # ==========================================
+        # 2. SL हिट होने की सारी वजहें और बचाव रिपोर्ट
+        # ==========================================
+        st.subheader("2. SL हिट होने की सारी वजहें (क्यों SL कटा?)")
+        col_sl1, col_sl2 = st.columns(2)
+        with col_sl1:
+            st.markdown("**SL हिट होने के कारण (संख्या में):**")
+            if not sl_reasons.empty:
+                sl_reason_df = sl_reasons.reset_index()
+                sl_reason_df.columns = ["SL हिट होने की वजह", "कितनी बार SL हिट हुआ (संख्या)"]
+                sl_reason_df = sl_reason_df.sort_values(by="कितनी बार SL हिट हुआ (संख्या)", ascending=False)
+                st.dataframe(sl_reason_df, use_container_width=True, hide_index=True)
+            else:
+                st.success("इस अवधि में एक भी SL हिट नहीं हुआ!")
+
+        with col_sl2:
+            st.markdown("**SL प्रिवेंटेड (किन वजहों से SL बचाया गया):**")
+            if not prevented_stats.empty:
+                prev_df = prevented_stats.reset_index()
+                prev_df.columns = ["SL बचाव कवच की वजह", "कितनी बार बचाया गया (संख्या)"]
+                prev_df = prev_df.sort_values(by="कितनी बार बचाया गया (संख्या)", ascending=False)
+                st.dataframe(prev_df, use_container_width=True, hide_index=True)
+            else:
+                st.info("कोई SL प्रिवेंट ट्रिगर नहीं हुआ।")
+
+        st.divider()
+
+        # ==========================================
+        # 3. सालाना, मासिक, दैनिक और ट्रेड-बाय-ट्रेड लॉग
+        # ==========================================
         tab1, tab2, tab3, tab4, tab5 = st.tabs([
-            "Yearly Summary",
-            "Monthly Summary",
-            "Daily Detail",
-            "Trade Logs (PnL)",
-            "Setup Scorecard",
+            "हर ट्रेड का हिसाब + SL वजह (Trade Logs)",
+            "सालाना हिसाब (Yearly)",
+            "मासिक हिसाब (Monthly)",
+            "प्रतिदिन का हिसाब (Daily)",
+            "सेटअप स्कोरकार्ड (Setups)",
         ])
 
         with tab1:
-            st.dataframe(yearly_df, use_container_width=True)
-        with tab2:
-            st.dataframe(monthly_df.iloc[::-1], use_container_width=True)
-        with tab3:
-            st.dataframe(daily_df.iloc[::-1], use_container_width=True)
-        with tab4:
             st.dataframe(logs_df.iloc[::-1] if not logs_df.empty else pd.DataFrame(), use_container_width=True)
+        with tab2:
+            st.dataframe(yearly_df, use_container_width=True)
+        with tab3:
+            st.dataframe(monthly_df.iloc[::-1], use_container_width=True)
+        with tab4:
+            st.dataframe(daily_df.iloc[::-1], use_container_width=True)
         with tab5:
             st.dataframe(setup_stats, use_container_width=True)
 
         st.divider()
 
-        st.subheader(f"{selected_name} Price Chart (Volume Profile + Fibonacci)")
+        # ==========================================
+        # 4. Volume Profile & Fibonacci चार्ट
+        # ==========================================
+        st.subheader(f"3. {selected_name} चार्ट (Volume Profile + Fibonacci)")
+        col_vp1, col_vp2, col_vp3, col_vp4, col_vp5 = st.columns(5)
+        col_vp1.metric("POC (Volume)", round(poc, 2))
+        col_vp2.metric("VAH / VAL", f"{round(vah, 1)} / {round(val, 1)}")
+        col_vp3.metric("Fib 0.382", round(fib_levels["Fib 0.382"], 2))
+        col_vp4.metric("Fib 0.500", round(fib_levels["Fib 0.500 (Mid)"], 2))
+        col_vp5.metric("Fib 0.618 (Golden)", round(fib_levels["Fib 0.618 (Golden)"], 2))
+
         fig = go.Figure(
             data=[
                 go.Candlestick(
@@ -592,10 +802,12 @@ if st.session_state.get("master_run", False):
             ]
         )
         fig.add_hline(y=poc, line_color="yellow", annotation_text=f"POC: {round(poc, 2)}")
+        fig.add_hline(y=vah, line_dash="dot", line_color="cyan", annotation_text=f"VAH: {round(vah, 2)}")
+        fig.add_hline(y=val, line_dash="dot", line_color="cyan", annotation_text=f"VAL: {round(val, 2)}")
         fig.add_hline(y=fib_levels["Fib 0.500 (Mid)"], line_color="lime", annotation_text="Fib 0.50")
         fig.add_hline(y=fib_levels["Fib 0.618 (Golden)"], line_color="magenta", annotation_text="Fib 0.618")
 
-        fig.update_layout(xaxis_rangeslider_visible=False, height=500, template="plotly_dark")
+        fig.update_layout(xaxis_rangeslider_visible=False, height=520, template="plotly_dark")
         st.plotly_chart(fig, use_container_width=True)
     else:
-        st.error("Data not available for this selection. Please try another index or period.")
+        st.error("इस चयन के लिए डेटा उपलब्ध नहीं है। कृपया दूसरा इंडेक्स या अवधि चुनें।")
