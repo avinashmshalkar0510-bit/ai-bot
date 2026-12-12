@@ -45,6 +45,16 @@ MARKET_SYMBOLS = {
     },
 }
 
+_PERIOD_MAP = {
+    "60 Days": "60d",
+    "90 Days": "90d",
+    "1 Year": "1y",
+    "2 Years": "2y",
+    "3 Years": "3y",
+    "5 Years": "5y",
+    "10 Years": "10y",
+}
+
 @st.cache_data(ttl=3600)
 def fetch_data(symbol, period="60d", interval="15m"):
     try:
@@ -126,7 +136,7 @@ def compute_all_indicators(df):
     data["range_spike"] = (data["high"] - data["low"]) > (1.8 * data["atr_14"])
     data["is_spike"] = data["vol_spike"] | data["range_spike"]
 
-    # VWAP & Volume Profile POC (FIXED KeyError using iloc)
+    # VWAP & Volume Profile POC
     tp = (data["high"] + data["low"] + data["close"]) / 3.0
     data["vwap"] = (tp * vol_safe).rolling(20).sum() / vol_safe.rolling(20).sum()
     data["vp_poc"] = data["close"].rolling(30).apply(
@@ -388,11 +398,12 @@ with st.sidebar:
     category = st.selectbox("Select Market Category", list(MARKET_SYMBOLS.keys()))
     selected_stock = st.selectbox("Select Asset", list(MARKET_SYMBOLS[category].keys()))
     symbol = MARKET_SYMBOLS[category][selected_stock]
-    timeframe = st.selectbox("Execution Timeframe", ["5m", "15m", "1h", "1d", "1mo"])
-    period_option = st.selectbox("Backtest History Period", ["5y", "10y"], index=1)
+    timeframe = st.selectbox("Execution Timeframe", ["15m", "5m"], index=0)
+    period_option = st.selectbox("Backtest History Period", list(_PERIOD_MAP.keys()), index=5)
 
 if st.button("Run Analysis"):
-    df_exec = fetch_data(symbol, period=period_option, interval=timeframe)
+    actual_period = _PERIOD_MAP[period_option]
+    df_exec = fetch_data(symbol, period=actual_period, interval=timeframe)
     mtf_overall, daily_b, hourly_b = get_mtf_bias(symbol)
     if not df_exec.empty and len(df_exec) > 50:
         df_ind = compute_all_indicators(df_exec)
@@ -405,7 +416,10 @@ if st.button("Run Analysis"):
         col1.metric("Buy Votes", v_buy)
         col2.metric("Sell Votes", v_sell)
         col3.metric("Bias", f"{daily_b}/{hourly_b}")
-        col4.metric("POC/Big Player", "BUY" if latest_row["big_player_buy"] else ("SELL" if latest_row["big_player_sell"] else "NEUTRAL"))
+        col4.metric(
+            "POC/Big Player",
+            "BUY" if latest_row["big_player_buy"] else ("SELL" if latest_row["big_player_sell"] else "NEUTRAL"),
+        )
 
         st.subheader("Backtest Performance Summary")
         m1, m2, m3, m4, m5 = st.columns(5)
@@ -417,9 +431,16 @@ if st.button("Run Analysis"):
 
         if not trades_df.empty:
             st.dataframe(trades_df, use_container_width=True)
-            sl_df = trades_df[trades_df["Outcome"] == "SL_HIT"][["Date", "Entry Time", "Exit Time", "Direction", "Entry", "Exit", "PnL", "SL_Reason"]]
+            sl_df = trades_df[trades_df["Outcome"] == "SL_HIT"]
             if not sl_df.empty:
                 st.subheader("Stop-Loss Hit Reasons (Hindi)")
-                st.table(sl_df)
+                for _, row in sl_df.iterrows():
+                    with st.container(border=True):
+                        st.markdown(
+                            f"**{row['Date']}** | `{row['Direction']}` | "
+                            f"Entry: `{row['Entry']}` → Exit: `{row['Exit']}` | "
+                            f"PnL: **₹{row['PnL']}**\n\n"
+                            f"**कारण:** {row['SL_Reason']}"
+                        )
     else:
         st.error("डेटा लोड करने में समस्या हुई।")
