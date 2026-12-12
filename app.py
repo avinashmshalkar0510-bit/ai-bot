@@ -391,29 +391,32 @@ def run_unified_signal_engine(prev_row: pd.Series, curr_row: pd.Series, mtf_bias
     if prev_row["extreme_volatility"]:
         return False, False, v_buy, v_sell
 
+    sudden_bull_rev, _ = detect_sudden_reversal(prev_row, "SELL")
+    sudden_bear_rev, _ = detect_sudden_reversal(prev_row, "BUY")
+
     vote_bull = v_buy > (v_sell + 3)
     vote_bear = v_sell > (v_buy + 3)
 
     buy_confluence = (
         (vote_bull and (smc_bull or pa_bull))
         or (smc_bull and pa_bull)
-        or bool(prev_row["sudden_bull_reversal"])
+        or sudden_bull_rev
     )
     sell_confluence = (
         (vote_bear and (smc_bear or pa_bear))
         or (smc_bear and pa_bear)
-        or bool(prev_row["sudden_bull_reversal"])
+        or sudden_bear_rev
     )
 
     buy_ready = (
         buy_confluence
-        and not prev_row["sudden_bull_reversal"]
-        and (mtf_bias in ["BULLISH", "NEUTRAL"] or bool(prev_row["sudden_bull_reversal"]))
+        and not sudden_bear_rev
+        and (mtf_bias in ["BULLISH", "NEUTRAL"] or sudden_bull_rev)
     )
     sell_ready = (
         sell_confluence
-        and not prev_row["sudden_bull_reversal"]
-        and (mtf_bias in ["BEARISH", "NEUTRAL"] or bool(prev_row["sudden_bull_reversal"]))
+        and not sudden_bull_rev
+        and (mtf_bias in ["BEARISH", "NEUTRAL"] or sudden_bear_rev)
     )
     return buy_ready, sell_ready, v_buy, v_sell
 
@@ -491,7 +494,6 @@ def run_backtest(df: pd.DataFrame, mtf_bias: str, max_daily_trades: int = MAX_DA
                 active_trade = None
                 continue
 
-            # Check SL and Targets first to avoid intra-bar breakeven override on same candle
             risk_dist = active_trade["risk_points"]
             if active_trade["direction"] == "BUY":
                 if curr_row["low"] <= active_trade["sl"]:
@@ -520,7 +522,6 @@ def run_backtest(df: pd.DataFrame, mtf_bias: str, max_daily_trades: int = MAX_DA
                     })
                     active_trade = None
                     continue
-                # Trail Breakeven only after checking exit conditions
                 if not active_trade["be_moved"] and curr_row["high"] >= active_trade["entry_price"] + risk_dist:
                     active_trade["sl"] = max(active_trade["sl"], active_trade["entry_price"] + (0.15 * risk_dist))
                     active_trade["be_moved"] = True
@@ -695,4 +696,4 @@ if st.button("Run Analysis"):
                             f"**कारण:** {row['SL_Reason']}"
                         )
     else:
-        st.error("डेटा लोड करने में समस्या हुई। कृपया दूसरा टाइमफ्रेम या अवधि चुनकर पुनः प्रयास करें.")
+        st.error("डेटा लोड करने में समस्या हुई। कृपया दूसरा टाइमफ्रेम या अवधि चुनकर पुनः प्रयास करें।")
