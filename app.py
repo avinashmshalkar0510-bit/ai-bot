@@ -19,16 +19,25 @@ RISK_PER_TRADE = 0.01      # 1% Risk per trade
 MAX_DAILY_TRADES = 3
 
 MARKET_SYMBOLS = {
-    "NSE Indices": {
+    "🇮🇳 NSE Indices": {
         "Nifty 50": "^NSEI",
         "Bank Nifty": "^NSEBANK",
+        "Fin Nifty": "NIFTY_FIN_SERVICE.NS",
+        "Nifty Next 50": "^NSMIDCP",
+        "Nifty Midcap 100": "NIFTY_MIDCAP_100.NS",
         "Nifty IT": "^CNXIT",
-        "Nifty Fin Service": "NIFTY_FIN_SERVICE.NS",
+        "Nifty Auto": "^CNXAUTO",
+        "Nifty Pharma": "^CNXPHARMA",
+        "Nifty FMCG": "^CNXFMCG",
+        "Nifty Metal": "^CNXMETAL",
     },
-    "BSE Indices": {
-        "Sensex": "^BSESN",
+    "🇮🇳 BSE Indices": {
+        "BSE Sensex": "^BSESN",
+        "BSE 100": "^BSBSE100",
+        "BSE MidCap": "BSMITH.BO",
+        "BSE SmallCap": "BSSMALL.BO",
     },
-    "Top Indian Stocks": {
+    "📈 Top Indian Stocks": {
         "Reliance": "RELIANCE.NS",
         "TCS": "TCS.NS",
         "HDFC Bank": "HDFCBANK.NS",
@@ -117,11 +126,11 @@ def compute_all_indicators(df):
     data["range_spike"] = (data["high"] - data["low"]) > (1.8 * data["atr_14"])
     data["is_spike"] = data["vol_spike"] | data["range_spike"]
 
-    # VWAP & Volume Profile POC
+    # VWAP & Volume Profile POC (FIXED KeyError using iloc)
     tp = (data["high"] + data["low"] + data["close"]) / 3.0
     data["vwap"] = (tp * vol_safe).rolling(20).sum() / vol_safe.rolling(20).sum()
     data["vp_poc"] = data["close"].rolling(30).apply(
-        lambda x: x[np.argmax(vol_safe.loc[x.index])] if len(x) > 0 else np.nan, raw=False
+        lambda x: x.iloc[np.argmax(vol_safe.loc[x.index].to_numpy())] if len(x) > 0 else np.nan, raw=False
     )
 
     # Big Player / Tick-to-Tick Absorption
@@ -379,10 +388,11 @@ with st.sidebar:
     category = st.selectbox("Select Market Category", list(MARKET_SYMBOLS.keys()))
     selected_stock = st.selectbox("Select Asset", list(MARKET_SYMBOLS[category].keys()))
     symbol = MARKET_SYMBOLS[category][selected_stock]
-    timeframe = st.selectbox("Execution Timeframe", ["15m", "5m"], index=0)
+    timeframe = st.selectbox("Execution Timeframe", ["5m", "15m", "1h", "1d", "1mo"])
+    period_option = st.selectbox("Backtest History Period", ["5y", "10y"], index=1)
 
 if st.button("Run Analysis"):
-    df_exec = fetch_data(symbol, period="60d", interval=timeframe)
+    df_exec = fetch_data(symbol, period=period_option, interval=timeframe)
     mtf_overall, daily_b, hourly_b = get_mtf_bias(symbol)
     if not df_exec.empty and len(df_exec) > 50:
         df_ind = compute_all_indicators(df_exec)
