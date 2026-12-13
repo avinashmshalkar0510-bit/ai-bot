@@ -1,45 +1,104 @@
-import warnings
-from datetime import time
 
+# app.py
+# MASTER PRO ICT + SMC + PRICE ACTION DASHBOARD
+# Streamlit | Hindi Mobile Dashboard | Yahoo Finance
+# Backtesting: 60 Days to 10 Years
+# Paper Trading / Research Only - No Live Order Execution
+
+import warnings
+warnings.filterwarnings("ignore")
+
+from datetime import datetime, time
 import numpy as np
 import pandas as pd
 import streamlit as st
 import yfinance as yf
+import plotly.graph_objects as go
 
-warnings.filterwarnings("ignore")
 
 # ============================================================
-# MASTER PRO ICT + SMC + PRICE ACTION DASHBOARD
-# High-Frequency Signal & Realistic Capital Version
+# PAGE CONFIGURATION
 # ============================================================
 
 st.set_page_config(
-    page_title="Master Pro ICT + SMC + Price Action",
+    page_title="Master Pro AI Trading Dashboard",
+    page_icon="📈",
     layout="wide",
+    initial_sidebar_state="collapsed"
 )
 
-INITIAL_CAPITAL = 100000.0
-RISK_PER_TRADE = 0.015
-MAX_DAILY_TRADES = 8
+st.markdown("""
+<style>
+.block-container {
+    padding-top: 1rem;
+    padding-bottom: 2rem;
+    padding-left: 1rem;
+    padding-right: 1rem;
+}
+.metric-card {
+    border: 1px solid rgba(128,128,128,.35);
+    border-radius: 10px;
+    padding: 12px;
+}
+.small-note {
+    font-size: 12px;
+    opacity: .8;
+}
+div[data-testid="stMetric"] {
+    border: 1px solid rgba(128,128,128,.25);
+    padding: 9px;
+    border-radius: 9px;
+}
+@media (max-width: 700px) {
+    .block-container {
+        padding-left: .65rem;
+        padding-right: .65rem;
+    }
+    h1 {font-size: 1.55rem !important;}
+    h2 {font-size: 1.25rem !important;}
+    h3 {font-size: 1.05rem !important;}
+}
+</style>
+""", unsafe_allow_html=True)
 
-MAX_DAILY_LOSS_PCT = 0.04
-MAX_CONSECUTIVE_LOSSES = 5
-MAX_EXPOSURE_MULTIPLE = 5.0
+st.title("📈 Master Pro ICT + SMC Trading Dashboard")
+st.caption(
+    "हिंदी मोबाइल डैशबोर्ड | Price Action | ICT | SMC | MTF | "
+    "Risk Management | Historical Backtesting"
+)
 
-# Estimated costs; adjust to the actual instrument/broker.
+
+# ============================================================
+# DEFAULT SETTINGS
+# ============================================================
+
+INITIAL_CAPITAL = 10000.0
+DEFAULT_RISK_PCT = 1.0
+
+MAX_DAILY_TRADES = 5
+MAX_DAILY_LOSS_PCT = 2.0
+MAX_CONSECUTIVE_LOSSES = 3
+
+MAX_EXPOSURE_MULTIPLE = 1.0
+
+# Estimated costs. Replace with actual broker/exchange charges.
 SLIPPAGE_BPS = 5.0
 CHARGES_BPS_PER_SIDE = 3.0
+TAXES_BPS_PER_SIDE = 0.0
 
-RISK_MIN_ATR = 1.0
-RISK_MAX_ATR = 2.4
+RISK_MIN_ATR = 1.2
+RISK_MAX_ATR = 2.6
+
+PARTIAL_BOOKING_PCT = 50.0
+TARGET1_R = 1.0
+FINAL_TARGET_R = 2.0
+
+TIME_EXIT_BARS = 20
 
 MARKET_SYMBOLS = {
     "NSE Indices": {
         "Nifty 50": "^NSEI",
         "Bank Nifty": "^NSEBANK",
-        "Fin Nifty": "NIFTY_FIN_SERVICE.NS",
-        "Nifty Next 50": "^NSMIDCP",
-        "Nifty Midcap 100": "NIFTY_MIDCAP_100.NS",
         "Nifty IT": "^CNXIT",
         "Nifty Auto": "^CNXAUTO",
         "Nifty Pharma": "^CNXPHARMA",
@@ -48,90 +107,229 @@ MARKET_SYMBOLS = {
     },
     "BSE Indices": {
         "BSE Sensex": "^BSESN",
-        "BSE 100": "BSE-100.BO",
-        "BSE MidCap": "BSE-MIDCAP.BO",
-        "BSE SmallCap": "BSE-SMLCAP.BO",
     },
-    "Top Indian Stocks": {
+    "Indian Stocks": {
         "Reliance": "RELIANCE.NS",
         "TCS": "TCS.NS",
         "HDFC Bank": "HDFCBANK.NS",
         "ICICI Bank": "ICICIBANK.NS",
         "ITC": "ITC.NS",
+        "Infosys": "INFY.NS",
+        "SBIN": "SBIN.NS",
+        "Larsen & Toubro": "LT.NS",
     },
 }
 
 PERIOD_MAP = {
-    "60 Days": "60d",
-    "90 Days": "90d",
-    "1 Year": "1y",
-    "2 Years": "2y",
-    "3 Years": "3y",
-    "5 Years": "5y",
-    "10 Years": "10y",
+    "60 दिन": "60d",
+    "90 दिन": "90d",
+    "1 वर्ष": "1y",
+    "2 वर्ष": "2y",
+    "3 वर्ष": "3y",
+    "5 वर्ष": "5y",
+    "10 वर्ष": "10y",
+}
+
+INTERVAL_MAP = {
+    "5 मिनट": "5m",
+    "15 मिनट": "15m",
+    "30 मिनट": "30m",
+    "1 घंटा": "1h",
+    "1 दिन": "1d",
 }
 
 
 # ============================================================
-# DATA DOWNLOAD AND VALIDATION
+# SIDEBAR
 # ============================================================
 
-def resolve_valid_period_and_interval(period, interval):
+with st.sidebar:
+    st.header("⚙️ Dashboard Settings")
+
+    category = st.selectbox(
+        "Market Category",
+        list(MARKET_SYMBOLS.keys())
+    )
+
+    instrument = st.selectbox(
+        "Instrument",
+        list(MARKET_SYMBOLS[category].keys())
+    )
+
+    symbol = MARKET_SYMBOLS[category][instrument]
+
+    st.divider()
+    st.subheader("Backtesting Settings")
+
+    period_label = st.selectbox(
+        "Backtest Historical Period",
+        list(PERIOD_MAP.keys()),
+        index=2
+    )
+
+    interval_label = st.selectbox(
+        "Chart / Trading Timeframe",
+        list(INTERVAL_MAP.keys()),
+        index=1
+    )
+
+    interval = INTERVAL_MAP[interval_label]
+    period = PERIOD_MAP[period_label]
+
+    st.divider()
+    st.subheader("Capital & Risk")
+
+    capital = st.number_input(
+        "शुरुआती पूँजी (₹)",
+        min_value=1000.0,
+        max_value=100000000.0,
+        value=INITIAL_CAPITAL,
+        step=1000.0
+    )
+
+    risk_pct = st.slider(
+        "प्रति ट्रेड जोखिम (%)",
+        0.1, 3.0, DEFAULT_RISK_PCT, 0.1
+    )
+
+    max_rupee_risk = st.number_input(
+        "प्रति ट्रेड अधिकतम जोखिम (₹)",
+        min_value=10.0,
+        value=100.0,
+        step=10.0
+    )
+
+    daily_loss_pct = st.slider(
+        "अधिकतम दैनिक नुकसान (%)",
+        0.5, 5.0, MAX_DAILY_LOSS_PCT, 0.5
+    )
+
+    daily_trade_limit = st.slider(
+        "अधिकतम दैनिक ट्रेड",
+        1, 20, MAX_DAILY_TRADES
+    )
+
+    consecutive_loss_limit = st.slider(
+        "लगातार नुकसान की सीमा",
+        1, 10, MAX_CONSECUTIVE_LOSSES
+    )
+
+    st.divider()
+    st.subheader("Trade Management")
+
+    target1_r = st.slider(
+        "Target 1 (R)",
+        0.5, 2.0, TARGET1_R, 0.25
+    )
+
+    final_target_r = st.slider(
+        "Final Target (R)",
+        1.0, 5.0, FINAL_TARGET_R, 0.25
+    )
+
+    partial_pct = st.slider(
+        "Target 1 पर Partial Booking (%)",
+        10, 90, int(PARTIAL_BOOKING_PCT), 5
+    )
+
+    time_exit_bars = st.slider(
+        "अधिकतम ट्रेड अवधि (Candles)",
+        2, 100, TIME_EXIT_BARS
+    )
+
+    st.divider()
+    st.subheader("Estimated Trading Costs")
+
+    slippage_bps = st.number_input(
+        "Slippage (Basis Points)",
+        0.0, 100.0, SLIPPAGE_BPS, 1.0
+    )
+
+    charges_bps = st.number_input(
+        "Brokerage / Charges per side (BPS)",
+        0.0, 100.0, CHARGES_BPS_PER_SIDE, 1.0
+    )
+
+    taxes_bps = st.number_input(
+        "Other Taxes per side (BPS)",
+        0.0, 100.0, TAXES_BPS_PER_SIDE, 1.0
+    )
+
+    run_button = st.button(
+        "🚀 डेटा डाउनलोड और विश्लेषण",
+        type="primary",
+        use_container_width=True
+    )
+
+    st.caption(
+        "लंबे इतिहास के लिए Yahoo Finance का Daily Data इस्तेमाल होगा। "
+        "Intraday इतिहास की provider limits लागू होंगी।"
+    )
+
+
+# ============================================================
+# DATA DOWNLOAD
+# ============================================================
+
+def resolve_period_interval(selected_period, selected_interval):
     note = ""
 
-    intraday_limits = {
-        "5m": 60,
-        "15m": 60,
-        "1h": 730,
-    }
-
-    if interval in intraday_limits:
-        if period in ("3y", "5y", "10y"):
+    if selected_interval in ("5m", "15m", "30m"):
+        if selected_period != "60d":
             note = (
-                f"Yahoo Finance intraday history limit reached for {interval}. "
-                "Switched to daily data for the selected long history."
+                f"{selected_interval} के लिए Yahoo Finance की "
+                "historical intraday सीमा के कारण 60 दिन का डेटा लिया गया।"
             )
-            return period, "1d", note
+            return "60d", selected_interval, note
 
-        if interval in ("5m", "15m") and period not in ("60d",):
+    if selected_interval == "1h":
+        if selected_period in ("3y", "5y", "10y"):
             note = (
-                f"Yahoo Finance generally restricts {interval} history. "
-                "Switched to 60 days."
+                "लंबे historical backtest के लिए 1h के स्थान पर "
+                "Daily data इस्तेमाल किया गया।"
             )
-            return "60d", interval, note
+            return selected_period, "1d", note
 
-        if interval == "1h" and period == "2y":
-            note = "1h history may be restricted to approximately 730 days."
-
-    return period, interval, note
+    return selected_period, selected_interval, note
 
 
-def normalize_yf_columns(df, symbol):
-    if df is None or df.empty:
+def normalize_yf_columns(raw, ticker):
+    if raw is None or raw.empty:
         return pd.DataFrame()
 
-    data = df.copy()
+    data = raw.copy()
 
     if isinstance(data.columns, pd.MultiIndex):
         selected = None
 
         for level in range(data.columns.nlevels):
             values = data.columns.get_level_values(level)
-            if symbol in values:
-                selected = data.xs(symbol, axis=1, level=level)
+
+            if ticker in values:
+                selected = data.xs(
+                    ticker,
+                    axis=1,
+                    level=level
+                )
                 break
 
         if selected is not None:
             data = selected
         else:
             data.columns = [
-                "_".join(str(x) for x in col if str(x) != "")
+                "_".join(
+                    str(x) for x in col if str(x) != ""
+                )
                 for col in data.columns
             ]
 
-    data.columns = [str(c).lower().strip() for c in data.columns]
+    data.columns = [
+        str(c).lower().strip()
+        for c in data.columns
+    ]
 
     rename = {}
+
     for col in data.columns:
         if col.startswith("open"):
             rename[col] = "open"
@@ -155,7 +353,10 @@ def normalize_yf_columns(df, symbol):
         data["volume"] = 0.0
 
     for col in required + ["volume"]:
-        data[col] = pd.to_numeric(data[col], errors="coerce")
+        data[col] = pd.to_numeric(
+            data[col],
+            errors="coerce"
+        )
 
     data = data[required + ["volume"]]
     data = data[~data.index.duplicated(keep="last")]
@@ -179,131 +380,156 @@ def normalize_yf_columns(df, symbol):
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def fetch_data(symbol, period="1y", interval="15m"):
-    eff_period, eff_interval, note = (
-        resolve_valid_period_and_interval(period, interval)
+def fetch_data(ticker, selected_period, selected_interval):
+    effective_period, effective_interval, note = (
+        resolve_period_interval(
+            selected_period,
+            selected_interval
+        )
     )
 
     try:
         raw = yf.download(
-            symbol,
-            period=eff_period,
-            interval=eff_interval,
-            progress=False,
+            ticker,
+            period=effective_period,
+            interval=effective_interval,
             auto_adjust=True,
+            progress=False,
             threads=False,
-            timeout=30,
+            timeout=30
         )
 
-        data = normalize_yf_columns(raw, symbol)
+        data = normalize_yf_columns(raw, ticker)
 
-        return data, note
+        return data, note, effective_period, effective_interval
 
     except Exception as exc:
-        return pd.DataFrame(), f"Data download error: {exc}"
+        return (
+            pd.DataFrame(),
+            f"डेटा डाउनलोड त्रुटि: {exc}",
+            effective_period,
+            effective_interval
+        )
 
 
 # ============================================================
 # INDICATORS
 # ============================================================
 
-def compute_all_indicators(df):
-    data = df.copy()
-    data = data.sort_index()
+def compute_indicators(df):
+    data = df.copy().sort_index()
 
-    data["trade_date"] = data.index.strftime("%Y-%m-%d")
-    data["trade_time"] = data.index.time
+    o = data["open"]
+    h = data["high"]
+    l = data["low"]
+    c = data["close"]
+    v = data["volume"].fillna(0).clip(lower=0)
 
-    differences = data.index.to_series().diff().dt.total_seconds()
-    data["is_intraday"] = differences.fillna(86400) < 86400
+    data["trade_date"] = data.index.date
 
-    close = data["close"]
-    high = data["high"]
-    low = data["low"]
-    volume = data["volume"].fillna(0).clip(lower=0)
-
-    for p in [5, 9, 10, 13, 20, 21, 34, 50, 100, 200]:
-        data[f"sma_{p}"] = close.rolling(p).mean()
-        data[f"ema_{p}"] = close.ewm(
-            span=p, adjust=False
+    for p in [9, 20, 21, 34, 50, 100, 200]:
+        data[f"ema_{p}"] = c.ewm(
+            span=p,
+            adjust=False
         ).mean()
 
-    delta = close.diff()
+    data["sma_20"] = c.rolling(20).mean()
+    data["sma_50"] = c.rolling(50).mean()
 
-    for p in [7, 14, 21]:
-        gain = delta.clip(lower=0).rolling(p).mean()
-        loss = (-delta.clip(upper=0)).rolling(p).mean()
+    # RSI Wilder-style smoothing
+    delta = c.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
 
-        rs = gain / loss.replace(0, np.nan)
-        rsi = 100 - (100 / (1 + rs))
-
-        rsi = rsi.where(loss != 0, 100)
-        rsi = rsi.where(gain != 0, 0)
-        data[f"rsi_{p}"] = rsi
-
-    fast_ema = close.ewm(span=12, adjust=False).mean()
-    slow_ema = close.ewm(span=26, adjust=False).mean()
-
-    data["macd"] = fast_ema - slow_ema
-    data["macd_signal"] = data["macd"].ewm(
-        span=9, adjust=False
+    avg_gain = gain.ewm(
+        alpha=1/14,
+        adjust=False,
+        min_periods=14
     ).mean()
-    data["macd_hist"] = data["macd"] - data["macd_signal"]
 
-    prev_close = close.shift(1)
+    avg_loss = loss.ewm(
+        alpha=1/14,
+        adjust=False,
+        min_periods=14
+    ).mean()
+
+    rs = avg_gain / avg_loss.replace(0, np.nan)
+
+    data["rsi_14"] = 100 - (100 / (1 + rs))
+    data.loc[avg_loss == 0, "rsi_14"] = 100
+    data.loc[avg_gain == 0, "rsi_14"] = 0
+
+    # MACD
+    fast = c.ewm(span=12, adjust=False).mean()
+    slow = c.ewm(span=26, adjust=False).mean()
+
+    data["macd"] = fast - slow
+    data["macd_signal"] = data["macd"].ewm(
+        span=9,
+        adjust=False
+    ).mean()
+
+    data["macd_hist"] = (
+        data["macd"] - data["macd_signal"]
+    )
+
+    # ATR
+    prev_close = c.shift(1)
 
     tr = pd.concat(
         [
-            high - low,
-            (high - prev_close).abs(),
-            (low - prev_close).abs(),
+            h - l,
+            (h - prev_close).abs(),
+            (l - prev_close).abs()
         ],
-        axis=1,
+        axis=1
     ).max(axis=1)
 
     data["true_range"] = tr
-    data["atr_14"] = tr.rolling(14).mean()
 
-    data["bb_mid"] = close.rolling(20).mean()
-    bb_std = close.rolling(20).std()
+    data["atr_14"] = tr.ewm(
+        alpha=1/14,
+        adjust=False,
+        min_periods=14
+    ).mean()
 
-    data["bb_upper"] = data["bb_mid"] + 2 * bb_std
-    data["bb_lower"] = data["bb_mid"] - 2 * bb_std
-
-    low_14 = low.rolling(14).min()
-    high_14 = high.rolling(14).max()
-
-    data["stoch_k"] = (
-        100 * (close - low_14)
-        / (high_14 - low_14).replace(0, np.nan)
-    )
-    data["stoch_d"] = data["stoch_k"].rolling(3).mean()
-
-    up_move = high.diff()
-    down_move = -low.diff()
+    # ADX
+    up = h.diff()
+    down = -l.diff()
 
     plus_dm = pd.Series(
         np.where(
-            (up_move > down_move) & (up_move > 0),
-            up_move,
-            0.0,
+            (up > down) & (up > 0),
+            up,
+            0.0
         ),
-        index=data.index,
+        index=data.index
     )
 
     minus_dm = pd.Series(
         np.where(
-            (down_move > up_move) & (down_move > 0),
-            down_move,
-            0.0,
+            (down > up) & (down > 0),
+            down,
+            0.0
         ),
-        index=data.index,
+        index=data.index
     )
 
-    tr_sum = tr.rolling(14).sum().replace(0, np.nan)
+    atr_safe = data["atr_14"].replace(0, np.nan)
 
-    plus_di = 100 * plus_dm.rolling(14).sum() / tr_sum
-    minus_di = 100 * minus_dm.rolling(14).sum() / tr_sum
+    plus_di = (
+        100 * plus_dm.ewm(
+            alpha=1/14,
+            adjust=False
+        ).mean() / atr_safe
+    )
+
+    minus_di = (
+        100 * minus_dm.ewm(
+            alpha=1/14,
+            adjust=False
+        ).mean() / atr_safe
+    )
 
     dx = (
         100 * (plus_di - minus_di).abs()
@@ -312,663 +538,859 @@ def compute_all_indicators(df):
 
     data["plus_di"] = plus_di
     data["minus_di"] = minus_di
-    data["adx"] = dx.rolling(14).mean()
 
-    # Volume indicators
-    data["vol_sma_20"] = volume.rolling(20).mean()
+    data["adx"] = dx.ewm(
+        alpha=1/14,
+        adjust=False
+    ).mean()
+
+    # Bollinger Bands
+    data["bb_mid"] = c.rolling(20).mean()
+    std = c.rolling(20).std()
+
+    data["bb_upper"] = data["bb_mid"] + 2 * std
+    data["bb_lower"] = data["bb_mid"] - 2 * std
+
+    # Stochastic
+    low14 = l.rolling(14).min()
+    high14 = h.rolling(14).max()
+
+    data["stoch_k"] = (
+        100 * (c - low14)
+        / (high14 - low14).replace(0, np.nan)
+    )
+
+    data["stoch_d"] = data["stoch_k"].rolling(3).mean()
+
+    # Volume
+    data["vol_sma_20"] = v.rolling(20).mean()
+
+    data["relative_volume"] = (
+        v / data["vol_sma_20"].replace(0, np.nan)
+    )
+
     data["vol_spike"] = (
-        (volume > 1.4 * data["vol_sma_20"])
+        (v > 1.6 * data["vol_sma_20"])
         & (data["vol_sma_20"] > 0)
-    )
-
-    data["range_spike"] = (
-        (high - low) > 1.5 * data["atr_14"]
-    )
-
-    data["is_spike"] = (
-        data["vol_spike"] | data["range_spike"]
     ).fillna(False)
 
-    data["extreme_volatility"] = (
-        (high - low) > 3.2 * data["atr_14"]
-    ).fillna(False)
+    # Session VWAP; reset each calendar date
+    typical = (h + l + c) / 3
 
-    # Rolling VWAP proxy; not exchange session VWAP.
-    typical_price = (high + low + close) / 3
+    pv = typical * v
 
-    rolling_volume = volume.rolling(20).sum()
+    cumulative_pv = pv.groupby(data["trade_date"]).cumsum()
+    cumulative_volume = v.groupby(data["trade_date"]).cumsum()
+
     data["vwap"] = (
-        (typical_price * volume).rolling(20).sum()
-        / rolling_volume.replace(0, np.nan)
+        cumulative_pv
+        / cumulative_volume.replace(0, np.nan)
     )
 
-    # Local proxy: close of highest-volume candle in 30-bar window.
-    data["vp_poc"] = np.nan
-    poc_col_idx = data.columns.get_loc("vp_poc")
+    # Candle anatomy
+    candle_range = (h - l).replace(0, np.nan)
 
-    for i in range(29, len(data)):
-        window_volume = volume.iloc[i - 29:i + 1]
-        window_close = close.iloc[i - 29:i + 1]
+    data["body"] = (c - o).abs()
+    data["body_ratio"] = (
+        data["body"] / candle_range
+    ).fillna(0)
 
-        if window_volume.sum() > 0:
-            pos = int(np.argmax(window_volume.to_numpy()))
-            data.iloc[i, poc_col_idx] = float(window_close.iloc[pos])
-
-    data["vp_poc_is_proxy"] = True
-
-    candle_range = (high - low).replace(0, np.nan)
-
-    buy_pressure = (close - low) / candle_range
-    sell_pressure = (high - close) / candle_range
-
-    data["tick_delta_proxy"] = (
-        (buy_pressure - sell_pressure) * volume
+    data["upper_wick"] = (
+        h - pd.concat([o, c], axis=1).max(axis=1)
     )
 
-    data["vol_imbalance_bull"] = (
-        (buy_pressure > 0.58)
-        & (volume > 1.0 * data["vol_sma_20"])
-    ).fillna(False)
-
-    data["vol_imbalance_bear"] = (
-        (sell_pressure > 0.58)
-        & (volume > 1.0 * data["vol_sma_20"])
-    ).fillna(False)
-
-    # Confirmed previous-bar swing levels; no future candle used.
-    data["swing_high"] = high.rolling(8).max().shift(1)
-    data["swing_low"] = low.rolling(8).min().shift(1)
-
-    data["bull_liq_sweep"] = (
-        (low < data["swing_low"])
-        & (close > data["swing_low"])
-    ).fillna(False)
-
-    data["bear_liq_sweep"] = (
-        (high > data["swing_high"])
-        & (close < data["swing_high"])
-    ).fillna(False)
-
-    data["bull_fvg"] = (
-        low > high.shift(2)
-    ).fillna(False)
-
-    data["bear_fvg"] = (
-        high < low.shift(2)
-    ).fillna(False)
-
-    prev_bear = close.shift(1) < data["open"].shift(1)
-    prev_bull = close.shift(1) > data["open"].shift(1)
-
-    body = (close - data["open"]).abs()
-
-    strong_bull = (
-        (close > data["open"])
-        & (body > 0.75 * data["atr_14"])
+    data["lower_wick"] = (
+        pd.concat([o, c], axis=1).min(axis=1) - l
     )
 
-    strong_bear = (
-        (close < data["open"])
-        & (body > 0.75 * data["atr_14"])
-    )
-
-    data["bull_ob"] = (
-        prev_bear & strong_bull
-    ).fillna(False)
-
-    data["bear_ob"] = (
-        prev_bull & strong_bear
-    ).fillna(False)
-
-    data["bull_mss"] = (
-        close > data["swing_high"]
-    ).fillna(False)
-
-    data["bear_mss"] = (
-        close < data["swing_low"]
-    ).fillna(False)
-
-    range_high = high.rolling(20).max()
-    range_low = low.rolling(20).min()
-
-    equilibrium = (range_high + range_low) / 2
-
-    data["in_discount"] = (
-        close <= equilibrium
-    ).fillna(False)
-
-    data["in_premium"] = (
-        close >= equilibrium
-    ).fillna(False)
-
-    # Relaxed confirmation candle body threshold (0.30) to capture more valid setups
     data["bull_confirm_candle"] = (
-        (close > data["open"])
-        & (body > 0.30 * candle_range)
-        & (close > close.shift(1))
+        (c > o)
+        & (data["body_ratio"] >= 0.45)
     ).fillna(False)
 
     data["bear_confirm_candle"] = (
-        (close < data["open"])
-        & (body > 0.30 * candle_range)
-        & (close < close.shift(1))
+        (c < o)
+        & (data["body_ratio"] >= 0.45)
     ).fillna(False)
 
-    # Historical MTF proxy calculated from execution data only.
-    data["mtf_ema20"] = close.ewm(
-        span=20, adjust=False
-    ).mean()
+    data["bull_engulfing"] = (
+        (c > o)
+        & (c.shift(1) < o.shift(1))
+        & (c >= o.shift(1))
+        & (o <= c.shift(1))
+    ).fillna(False)
 
-    data["mtf_ema50"] = close.ewm(
-        span=50, adjust=False
-    ).mean()
+    data["bear_engulfing"] = (
+        (c < o)
+        & (c.shift(1) > o.shift(1))
+        & (c <= o.shift(1))
+        & (o >= c.shift(1))
+    ).fillna(False)
 
-    data["mtf_bias"] = np.select(
-        [
-            (close > data["mtf_ema20"])
-            & (data["mtf_ema20"] > data["mtf_ema50"]),
+    data["bull_pinbar"] = (
+        (data["lower_wick"] > data["body"] * 2)
+        & (data["upper_wick"] < data["body"])
+        & (c > o)
+    ).fillna(False)
 
-            (close < data["mtf_ema20"])
-            & (data["mtf_ema20"] < data["mtf_ema50"]),
-        ],
-        ["BULLISH", "BEARISH"],
-        default="NEUTRAL",
+    data["bear_pinbar"] = (
+        (data["upper_wick"] > data["body"] * 2)
+        & (data["lower_wick"] < data["body"])
+        & (c < o)
+    ).fillna(False)
+
+    # Previous completed rolling swing levels
+    data["swing_high"] = h.rolling(10).max().shift(1)
+    data["swing_low"] = l.rolling(10).min().shift(1)
+
+    # Liquidity sweeps
+    data["bull_liq_sweep"] = (
+        (l < data["swing_low"])
+        & (c > data["swing_low"])
+    ).fillna(False)
+
+    data["bear_liq_sweep"] = (
+        (h > data["swing_high"])
+        & (c < data["swing_high"])
+    ).fillna(False)
+
+    # FVG
+    data["bull_fvg"] = (
+        l > h.shift(2)
+    ).fillna(False)
+
+    data["bear_fvg"] = (
+        h < l.shift(2)
+    ).fillna(False)
+
+    # Displacement
+    data["bull_displacement"] = (
+        (c > o)
+        & (data["body"] > data["atr_14"] * 0.8)
+    ).fillna(False)
+
+    data["bear_displacement"] = (
+        (c < o)
+        & (data["body"] > data["atr_14"] * 0.8)
+    ).fillna(False)
+
+    # OB approximation: prior opposite candle followed by displacement
+    data["bull_ob"] = (
+        (c.shift(1) < o.shift(1))
+        & data["bull_displacement"]
+    ).fillna(False)
+
+    data["bear_ob"] = (
+        (c.shift(1) > o.shift(1))
+        & data["bear_displacement"]
+    ).fillna(False)
+
+    # MSS / BOS approximation
+    data["bull_mss"] = (
+        c > data["swing_high"]
+    ).fillna(False)
+
+    data["bear_mss"] = (
+        c < data["swing_low"]
+    ).fillna(False)
+
+    # Premium / Discount
+    range_high = h.rolling(25).max()
+    range_low = l.rolling(25).min()
+    equilibrium = (range_high + range_low) / 2
+
+    data["equilibrium"] = equilibrium
+    data["in_discount"] = (c < equilibrium).fillna(False)
+    data["in_premium"] = (c > equilibrium).fillna(False)
+
+    # Volatility
+    data["extreme_volatility"] = (
+        (h - l) > 2.8 * data["atr_14"]
+    ).fillna(False)
+
+    data["range_spike"] = (
+        (h - l) > 1.6 * data["atr_14"]
+    ).fillna(False)
+
+    # OHLCV-only candle location proxy.
+    # This is NOT real bid/ask footprint or true delta.
+    buy_location = (c - l) / candle_range
+    sell_location = (h - c) / candle_range
+
+    data["tick_delta_proxy"] = (
+        (buy_location - sell_location) * v
     )
+
+    data["vol_imbalance_bull"] = (
+        (buy_location > 0.62)
+        & (data["relative_volume"] > 1.1)
+    ).fillna(False)
+
+    data["vol_imbalance_bear"] = (
+        (sell_location > 0.62)
+        & (data["relative_volume"] > 1.1)
+    ).fillna(False)
+
+    # Rolling highest-volume candle close: NOT true Volume Profile POC.
+    data["vp_poc_proxy"] = np.nan
+
+    for i in range(29, len(data)):
+        volumes = v.iloc[i-29:i+1]
+
+        if volumes.sum() > 0:
+            idx = volumes.idxmax()
+            data.iloc[
+                i,
+                data.columns.get_loc("vp_poc_proxy")
+            ] = c.loc[idx]
 
     return data
 
 
 # ============================================================
-# CURRENT MULTI-TIMEFRAME DISPLAY
+# MULTI-TIMEFRAME BIAS WITHOUT FUTURE DATA
 # ============================================================
 
-def get_mtf_bias(symbol):
-    monthly, _ = fetch_data(symbol, "5y", "1mo")
-    daily, _ = fetch_data(symbol, "1y", "1d")
-    hourly, _ = fetch_data(symbol, "60d", "1h")
+def make_mtf_bias(df, rule):
+    """
+    Higher timeframe candle is labelled at its closing boundary.
+    merge_asof only exposes a completed higher-timeframe candle.
+    """
 
-    monthly_bias = "NEUTRAL"
-    daily_bias = "NEUTRAL"
-    hourly_bias = "NEUTRAL"
+    higher = df.resample(
+        rule,
+        closed="right",
+        label="right"
+    ).agg({
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum"
+    }).dropna()
 
-    if not monthly.empty and len(monthly) >= 12:
-        ema = monthly["close"].ewm(
-            span=12, adjust=False
-        ).mean()
-        monthly_bias = (
-            "BULLISH"
-            if monthly["close"].iloc[-1] > ema.iloc[-1]
-            else "BEARISH"
+    if len(higher) < 55:
+        return pd.Series(
+            "NEUTRAL",
+            index=df.index
         )
 
-    if not daily.empty and len(daily) >= 50:
-        ema20 = daily["close"].ewm(
-            span=20, adjust=False
-        ).mean().iloc[-1]
+    ema20 = higher["close"].ewm(
+        span=20,
+        adjust=False
+    ).mean()
 
-        ema50 = daily["close"].ewm(
-            span=50, adjust=False
-        ).mean().iloc[-1]
+    ema50 = higher["close"].ewm(
+        span=50,
+        adjust=False
+    ).mean()
 
-        price = daily["close"].iloc[-1]
+    higher_bias = np.select(
+        [
+            (higher["close"] > ema20)
+            & (ema20 > ema50),
 
-        if price > ema20 > ema50:
-            daily_bias = "BULLISH"
-        elif price < ema20 < ema50:
-            daily_bias = "BEARISH"
+            (higher["close"] < ema20)
+            & (ema20 < ema50)
+        ],
+        ["BULLISH", "BEARISH"],
+        default="NEUTRAL"
+    )
 
-    if not hourly.empty and len(hourly) >= 50:
-        ema20 = hourly["close"].ewm(
-            span=20, adjust=False
-        ).mean().iloc[-1]
+    bias_frame = pd.DataFrame({
+        "time": higher.index,
+        "bias": higher_bias
+    }).sort_values("time")
 
-        ema50 = hourly["close"].ewm(
-            span=50, adjust=False
-        ).mean().iloc[-1]
+    left = pd.DataFrame({
+        "time": df.index
+    }).sort_values("time")
 
-        price = hourly["close"].iloc[-1]
+    merged = pd.merge_asof(
+        left,
+        bias_frame,
+        on="time",
+        direction="backward",
+        allow_exact_matches=True
+    )
 
-        if price > ema20 and price > ema50:
-            hourly_bias = "BULLISH"
-        elif price < ema20 and price < ema50:
-            hourly_bias = "BEARISH"
+    return pd.Series(
+        merged["bias"].fillna("NEUTRAL").values,
+        index=df.index
+    )
 
-    votes = [
-        monthly_bias,
-        daily_bias,
-        hourly_bias,
-    ]
 
-    if votes.count("BULLISH") >= 2:
-        overall = "BULLISH"
-    elif votes.count("BEARISH") >= 2:
-        overall = "BEARISH"
+def add_mtf_columns(df, interval):
+    data = df.copy()
+
+    if interval in ("5m", "15m"):
+        rule = "1h"
+    elif interval in ("30m", "1h"):
+        rule = "1D"
     else:
-        overall = "NEUTRAL"
+        rule = "1W"
 
-    return overall, monthly_bias, daily_bias, hourly_bias
+    data["mtf_bias"] = make_mtf_bias(data, rule)
+
+    return data
 
 
 # ============================================================
 # INDICATOR VOTING
 # ============================================================
 
-def module_indicator_voting(row):
-    votes_buy = 0
-    votes_sell = 0
+def indicator_votes(row):
+    buy = 0
+    sell = 0
+    reasons_buy = []
+    reasons_sell = []
 
-    trend_values = []
+    # Trend family
+    trend = []
 
-    for name in ["ema_20", "ema_50", "ema_200"]:
-        value = row.get(name, np.nan)
+    for key in ["ema_20", "ema_50", "ema_200"]:
+        value = row.get(key, np.nan)
+
         if pd.notna(value):
-            trend_values.append(
+            trend.append(
                 1 if row["close"] > value else -1
             )
 
-    if trend_values:
-        trend_score = sum(trend_values)
-
-        if trend_score > 0:
-            votes_buy += 3
-        elif trend_score < 0:
-            votes_sell += 3
-
-    momentum = []
-
-    for name in ["rsi_14", "rsi_21"]:
-        value = row.get(name, np.nan)
-
-        if pd.notna(value):
-            if value > 50:
-                momentum.append(1)
-            elif value < 50:
-                momentum.append(-1)
-
-    if pd.notna(row.get("macd")) and pd.notna(
-        row.get("macd_signal")
-    ):
-        momentum.append(
-            1 if row["macd"] > row["macd_signal"] else -1
-        )
-
-    if momentum:
-        score = sum(momentum)
+    if trend:
+        score = sum(trend)
 
         if score > 0:
-            votes_buy += 2
+            buy += 3
+            reasons_buy.append(
+                "कीमत EMA ट्रेंड के ऊपर है"
+            )
         elif score < 0:
-            votes_sell += 2
+            sell += 3
+            reasons_sell.append(
+                "कीमत EMA ट्रेंड के नीचे है"
+            )
 
-    if pd.notna(row.get("stoch_k")) and pd.notna(
-        row.get("stoch_d")
+    # Momentum family
+    momentum = 0
+
+    if pd.notna(row.get("rsi_14")):
+        if row["rsi_14"] > 52:
+            momentum += 1
+        elif row["rsi_14"] < 48:
+            momentum -= 1
+
+    if (
+        pd.notna(row.get("macd"))
+        and pd.notna(row.get("macd_signal"))
+    ):
+        if row["macd"] > row["macd_signal"]:
+            momentum += 1
+        else:
+            momentum -= 1
+
+    if momentum > 0:
+        buy += 2
+        reasons_buy.append(
+            "RSI और MACD में सकारात्मक Momentum"
+        )
+    elif momentum < 0:
+        sell += 2
+        reasons_sell.append(
+            "RSI और MACD में नकारात्मक Momentum"
+        )
+
+    # ADX directional family
+    if (
+        pd.notna(row.get("adx"))
+        and row["adx"] >= 18
+    ):
+        if row["plus_di"] > row["minus_di"]:
+            buy += 2
+            reasons_buy.append(
+                "ADX के साथ खरीदारों का Directional दबाव"
+            )
+        elif row["minus_di"] > row["plus_di"]:
+            sell += 2
+            reasons_sell.append(
+                "ADX के साथ विक्रेताओं का Directional दबाव"
+            )
+
+    # VWAP
+    if pd.notna(row.get("vwap")):
+        if row["close"] > row["vwap"]:
+            buy += 1
+            reasons_buy.append(
+                "कीमत Session VWAP के ऊपर"
+            )
+        elif row["close"] < row["vwap"]:
+            sell += 1
+            reasons_sell.append(
+                "कीमत Session VWAP के नीचे"
+            )
+
+    # Volume family
+    if bool(row.get("vol_spike", False)):
+        if row["close"] > row["open"]:
+            buy += 1
+            reasons_buy.append(
+                "तेज Volume के साथ सकारात्मक Candle"
+            )
+        elif row["close"] < row["open"]:
+            sell += 1
+            reasons_sell.append(
+                "तेज Volume के साथ नकारात्मक Candle"
+            )
+
+    # Stochastic
+    if (
+        pd.notna(row.get("stoch_k"))
+        and pd.notna(row.get("stoch_d"))
     ):
         if (
             row["stoch_k"] > row["stoch_d"]
-            and row["stoch_k"] < 85
+            and row["stoch_k"] < 80
         ):
-            votes_buy += 1
-
+            buy += 1
+            reasons_buy.append(
+                "Stochastic Momentum ऊपर"
+            )
         elif (
             row["stoch_k"] < row["stoch_d"]
-            and row["stoch_k"] > 15
+            and row["stoch_k"] > 20
         ):
-            votes_sell += 1
+            sell += 1
+            reasons_sell.append(
+                "Stochastic Momentum नीचे"
+            )
 
-    if (
-        pd.notna(row.get("adx"))
-        and row["adx"] >= 15
-        and pd.notna(row.get("plus_di"))
-        and pd.notna(row.get("minus_di"))
-    ):
-        if row["plus_di"] > row["minus_di"]:
-            votes_buy += 2
-        elif row["minus_di"] > row["plus_di"]:
-            votes_sell += 2
-
-    if pd.notna(row.get("vwap")):
-        if row["close"] > row["vwap"]:
-            votes_buy += 1
-        elif row["close"] < row["vwap"]:
-            votes_sell += 1
-
-    if pd.notna(row.get("vp_poc")):
-        if row["close"] > row["vp_poc"]:
-            votes_buy += 1
-        elif row["close"] < row["vp_poc"]:
-            votes_sell += 1
-
-    return votes_buy, votes_sell
+    return buy, sell, reasons_buy, reasons_sell
 
 
 # ============================================================
-# SMC / ICT (RELAXED THRESHOLD >= 1 FOR MORE SETUPS)
+# ICT / SMC MODULE
 # ============================================================
 
-def module_smc_ict(row):
+def smc_ict_analysis(row):
     bull = 0
     bear = 0
+    bull_reasons = []
+    bear_reasons = []
 
-    if bool(row.get("bull_liq_sweep", False)):
-        bull += 2
+    bull_checks = [
+        ("bull_liq_sweep", 2, "नीचे की Liquidity Sweep का संकेत"),
+        ("bull_fvg", 1, "Bullish Fair Value Gap"),
+        ("bull_ob", 2, "Bullish Order Block का अनुमान"),
+        ("bull_mss", 2, "Bullish Market Structure Break"),
+        ("bull_displacement", 1, "Bullish Displacement Candle"),
+        ("vol_imbalance_bull", 1, "Candle-based Buying Pressure")
+    ]
 
-    if bool(row.get("bull_fvg", False)):
-        bull += 1
+    bear_checks = [
+        ("bear_liq_sweep", 2, "ऊपर की Liquidity Sweep का संकेत"),
+        ("bear_fvg", 1, "Bearish Fair Value Gap"),
+        ("bear_ob", 2, "Bearish Order Block का अनुमान"),
+        ("bear_mss", 2, "Bearish Market Structure Break"),
+        ("bear_displacement", 1, "Bearish Displacement Candle"),
+        ("vol_imbalance_bear", 1, "Candle-based Selling Pressure")
+    ]
 
-    if bool(row.get("bull_ob", False)):
-        bull += 2
+    for key, weight, reason in bull_checks:
+        if bool(row.get(key, False)):
+            bull += weight
+            bull_reasons.append(reason)
 
-    if bool(row.get("bull_mss", False)):
-        bull += 2
+    for key, weight, reason in bear_checks:
+        if bool(row.get(key, False)):
+            bear += weight
+            bear_reasons.append(reason)
 
-    if bool(row.get("vol_imbalance_bull", False)):
-        bull += 1
-
-    if bool(row.get("bear_liq_sweep", False)):
-        bear += 2
-
-    if bool(row.get("bear_fvg", False)):
-        bear += 1
-
-    if bool(row.get("bear_ob", False)):
-        bear += 2
-
-    if bool(row.get("bear_mss", False)):
-        bear += 2
-
-    if bool(row.get("vol_imbalance_bear", False)):
-        bear += 1
-
-    return bull >= 1, bear >= 1
-
-
-def module_price_action(prev_row, curr_row):
-    pa_bull = (
-        bool(curr_row["bull_confirm_candle"])
-        and (
-            curr_row["close"] > prev_row["close"]
-            or bool(prev_row["in_discount"])
-            or bool(curr_row["bull_liq_sweep"])
-        )
+    return (
+        bull >= 2,
+        bear >= 2,
+        bull_reasons,
+        bear_reasons
     )
 
-    pa_bear = (
-        bool(curr_row["bear_confirm_candle"])
-        and (
-            curr_row["close"] < prev_row["close"]
-            or bool(prev_row["in_premium"])
-            or bool(curr_row["bear_liq_sweep"])
+
+# ============================================================
+# PRICE ACTION MODULE
+# ============================================================
+
+def price_action_analysis(row, previous):
+    bull = False
+    bear = False
+    bull_reasons = []
+    bear_reasons = []
+
+    if bool(row.get("bull_engulfing", False)):
+        bull = True
+        bull_reasons.append(
+            "Bullish Engulfing Candle"
         )
-    )
 
-    return pa_bull, pa_bear
+    if bool(row.get("bear_engulfing", False)):
+        bear = True
+        bear_reasons.append(
+            "Bearish Engulfing Candle"
+        )
+
+    if bool(row.get("bull_pinbar", False)):
+        bull = True
+        bull_reasons.append(
+            "Bullish Pin Bar"
+        )
+
+    if bool(row.get("bear_pinbar", False)):
+        bear = True
+        bear_reasons.append(
+            "Bearish Pin Bar"
+        )
+
+    if (
+        bool(row.get("bull_confirm_candle", False))
+        and row["close"] > previous["high"]
+    ):
+        bull = True
+        bull_reasons.append(
+            "पिछली Candle के High के ऊपर Bullish Break"
+        )
+
+    if (
+        bool(row.get("bear_confirm_candle", False))
+        and row["close"] < previous["low"]
+    ):
+        bear = True
+        bear_reasons.append(
+            "पिछली Candle के Low के नीचे Bearish Break"
+        )
+
+    return bull, bear, bull_reasons, bear_reasons
 
 
-def detect_sudden_reversal(curr_row, direction):
+# ============================================================
+# REVERSAL DETECTION
+# ============================================================
+
+def detect_reversal(row, direction):
     if direction == "BUY":
-        reversal = (
-            bool(curr_row["bear_mss"])
-            and bool(curr_row["vol_imbalance_bear"])
-        )
-
-        vwap_rejection = (
-            pd.notna(curr_row["vwap"])
-            and curr_row["close"] < curr_row["vwap"]
-            and bool(curr_row["is_spike"])
-        )
-
-        if reversal or vwap_rejection:
-            return True, (
-                "संभावित Bearish MSS / Selling Pressure Reversal"
-            )
-
+        checks = [
+            (
+                bool(row.get("bear_mss", False)),
+                "Bearish Market Structure Shift"
+            ),
+            (
+                bool(row.get("bear_liq_sweep", False)),
+                "ऊपर की Liquidity Sweep"
+            ),
+            (
+                bool(row.get("bear_engulfing", False)),
+                "Bearish Engulfing"
+            ),
+            (
+                bool(row.get("vol_imbalance_bear", False)),
+                "Candle-based Selling Pressure"
+            ),
+        ]
     else:
-        reversal = (
-            bool(curr_row["bull_mss"])
-            and bool(curr_row["vol_imbalance_bull"])
+        checks = [
+            (
+                bool(row.get("bull_mss", False)),
+                "Bullish Market Structure Shift"
+            ),
+            (
+                bool(row.get("bull_liq_sweep", False)),
+                "नीचे की Liquidity Sweep"
+            ),
+            (
+                bool(row.get("bull_engulfing", False)),
+                "Bullish Engulfing"
+            ),
+            (
+                bool(row.get("vol_imbalance_bull", False)),
+                "Candle-based Buying Pressure"
+            ),
+        ]
+
+    reasons = [
+        reason for passed, reason in checks if passed
+    ]
+
+    return len(reasons) >= 2, reasons
+
+
+# ============================================================
+# SIGNAL GENERATION
+# ============================================================
+
+def generate_signal_frame(df):
+    data = df.copy()
+
+    data["signal"] = "WAIT"
+    data["buy_votes"] = 0
+    data["sell_votes"] = 0
+    data["signal_reason"] = ""
+    data["signal_reasons"] = ""
+
+    for i in range(1, len(data)):
+        row = data.iloc[i]
+        previous = data.iloc[i - 1]
+
+        if (
+            pd.isna(row["atr_14"])
+            or pd.isna(row["ema_50"])
+            or pd.isna(row["rsi_14"])
+        ):
+            continue
+
+        if bool(row["extreme_volatility"]):
+            data.iloc[
+                i, data.columns.get_loc("signal_reason")
+            ] = "अत्यधिक Volatility: जोखिम के कारण ट्रेड रोका गया"
+            continue
+
+        buy_votes, sell_votes, buy_reasons, sell_reasons = (
+            indicator_votes(row)
         )
 
-        vwap_rejection = (
-            pd.notna(curr_row["vwap"])
-            and curr_row["close"] > curr_row["vwap"]
-            and bool(curr_row["is_spike"])
+        smc_bull, smc_bear, smc_buy_reasons, smc_sell_reasons = (
+            smc_ict_analysis(row)
         )
 
-        if reversal or vwap_rejection:
-            return True, (
-                "संभावित Bullish MSS / Buying Pressure Reversal"
+        pa_bull, pa_bear, pa_buy_reasons, pa_sell_reasons = (
+            price_action_analysis(row, previous)
+        )
+
+        mtf = row.get("mtf_bias", "NEUTRAL")
+
+        buy_reversal, buy_reversal_reasons = detect_reversal(
+            row, "SELL"
+        )
+
+        sell_reversal, sell_reversal_reasons = detect_reversal(
+            row, "BUY"
+        )
+
+        buy_confluence = (
+            (buy_votes >= sell_votes + 3 and (smc_bull or pa_bull))
+            or (smc_bull and pa_bull)
+        )
+
+        sell_confluence = (
+            (sell_votes >= buy_votes + 3 and (smc_bear or pa_bear))
+            or (smc_bear and pa_bear)
+        )
+
+        buy_ready = (
+            buy_confluence
+            and not buy_reversal
+            and mtf in ("BULLISH", "NEUTRAL")
+        )
+
+        sell_ready = (
+            sell_confluence
+            and not sell_reversal
+            and mtf in ("BEARISH", "NEUTRAL")
+        )
+
+        data.iloc[
+            i, data.columns.get_loc("buy_votes")
+        ] = buy_votes
+
+        data.iloc[
+            i, data.columns.get_loc("sell_votes")
+        ] = sell_votes
+
+        if buy_ready and not sell_ready:
+            reasons = (
+                buy_reasons
+                + smc_buy_reasons
+                + pa_buy_reasons
             )
 
-    return False, ""
+            if mtf == "BULLISH":
+                reasons.append(
+                    "Higher Timeframe Bias Bullish"
+                )
 
+            data.iloc[
+                i, data.columns.get_loc("signal")
+            ] = "BUY"
 
-def run_unified_signal_engine(prev_prev_row, prev_row, mtf_bias=None):
-    v_buy, v_sell = module_indicator_voting(prev_row)
+            data.iloc[
+                i, data.columns.get_loc("signal_reason")
+            ] = "BUY: सभी मुख्य शर्तें पूरी"
 
-    smc_bull, smc_bear = module_smc_ict(prev_row)
+            data.iloc[
+                i, data.columns.get_loc("signal_reasons")
+            ] = " | ".join(dict.fromkeys(reasons))
 
-    pa_bull, pa_bear = module_price_action(
-        prev_prev_row, prev_row
-    )
+        elif sell_ready and not buy_ready:
+            reasons = (
+                sell_reasons
+                + smc_sell_reasons
+                + pa_sell_reasons
+            )
 
-    if bool(prev_row["extreme_volatility"]):
-        return False, False, v_buy, v_sell
+            if mtf == "BEARISH":
+                reasons.append(
+                    "Higher Timeframe Bias Bearish"
+                )
 
-    bias = prev_row.get("mtf_bias", "NEUTRAL")
+            data.iloc[
+                i, data.columns.get_loc("signal")
+            ] = "SELL"
 
-    if mtf_bias is not None:
-        bias = mtf_bias
+            data.iloc[
+                i, data.columns.get_loc("signal_reason")
+            ] = "SELL: सभी मुख्य शर्तें पूरी"
 
-    sudden_bull, _ = detect_sudden_reversal(
-        prev_row, "SELL"
-    )
+            data.iloc[
+                i, data.columns.get_loc("signal_reasons")
+            ] = " | ".join(dict.fromkeys(reasons))
 
-    sudden_bear, _ = detect_sudden_reversal(
-        prev_row, "BUY"
-    )
+        elif buy_reversal or sell_reversal:
+            data.iloc[
+                i, data.columns.get_loc("signal_reason")
+            ] = "विपरीत Reversal संकेत: नया ट्रेड नहीं लिया"
 
-    # Relaxed vote spread (+1 instead of +3) for higher trade frequency
-    vote_bull = v_buy >= v_sell + 1
-    vote_bear = v_sell >= v_buy + 1
+        else:
+            data.iloc[
+                i, data.columns.get_loc("signal_reason")
+            ] = (
+                f"पर्याप्त Confluence नहीं: "
+                f"BUY Votes {buy_votes}, SELL Votes {sell_votes}"
+            )
 
-    buy_confluence = (
-        (vote_bull and (smc_bull or pa_bull))
-        or (smc_bull and pa_bull)
-        or sudden_bull
-    )
-
-    sell_confluence = (
-        (vote_bear and (smc_bear or pa_bear))
-        or (smc_bear and pa_bear)
-        or sudden_bear
-    )
-
-    buy_ready = (
-        buy_confluence
-        and not sudden_bear
-        and bias in ("BULLISH", "NEUTRAL")
-    )
-
-    sell_ready = (
-        sell_confluence
-        and not sudden_bull
-        and bias in ("BEARISH", "NEUTRAL")
-    )
-
-    return buy_ready, sell_ready, v_buy, v_sell
+    return data
 
 
 # ============================================================
-# STOP LOSS
+# STOP LOSS AND POSITION SIZING
 # ============================================================
 
-def compute_protective_sl(signal_row, direction, atr, entry_price=None):
-    if entry_price is None:
-        entry_price = float(signal_row["close"])
+def compute_stop(entry, row, direction):
+    atr = row.get("atr_14", np.nan)
 
     if not np.isfinite(atr) or atr <= 0:
-        atr = entry_price * 0.005
+        return None
 
     min_distance = RISK_MIN_ATR * atr
     max_distance = RISK_MAX_ATR * atr
 
     if direction == "BUY":
-        if pd.notna(signal_row["swing_low"]):
-            structure_sl = (
-                float(signal_row["swing_low"]) - 0.25 * atr
+        if pd.notna(row.get("swing_low")):
+            structure = (
+                float(row["swing_low"]) - 0.25 * atr
             )
         else:
-            structure_sl = entry_price - 1.5 * atr
+            structure = entry - 1.8 * atr
 
-        distance = entry_price - structure_sl
+        distance = entry - structure
         distance = float(
-            np.clip(distance, min_distance, max_distance)
+            np.clip(
+                distance,
+                min_distance,
+                max_distance
+            )
         )
 
-        return entry_price - distance
+        stop = entry - distance
 
     else:
-        if pd.notna(signal_row["swing_high"]):
-            structure_sl = (
-                float(signal_row["swing_high"]) + 0.25 * atr
+        if pd.notna(row.get("swing_high")):
+            structure = (
+                float(row["swing_high"]) + 0.25 * atr
             )
         else:
-            structure_sl = entry_price + 1.5 * atr
+            structure = entry + 1.8 * atr
 
-        distance = structure_sl - entry_price
+        distance = structure - entry
         distance = float(
-            np.clip(distance, min_distance, max_distance)
+            np.clip(
+                distance,
+                min_distance,
+                max_distance
+            )
         )
 
-        return entry_price + distance
+        stop = entry + distance
+
+    return stop
 
 
-# ============================================================
-# STOP-LOSS REASON ANALYSIS (DETAILED HINDI FOR MOBILE)
-# ============================================================
-
-def analyze_sl_reason(entry_row, exit_row, direction):
-    reasons = []
-
-    if direction == "BUY":
-        if (
-            pd.notna(entry_row.get("swing_low"))
-            and exit_row["low"] < entry_row["swing_low"]
-        ):
-            reasons.append(
-                "लिक्विडिटी स्वीप: कीमत पिछले स्विंग लो (Swing Low) के नीचे जाकर स्टॉप-लॉस हंट कर गई"
-            )
-
-        if bool(exit_row.get("is_spike", False)):
-            reasons.append(
-                "अचानक तेज वोलैटिलिटी स्पाइक: बाज़ार में बड़ी कैंडल के साथ अचानक भारी गिरावट आई"
-            )
-
-        if (
-            pd.notna(exit_row.get("vwap"))
-            and exit_row["close"] < exit_row["vwap"]
-        ):
-            reasons.append(
-                "VWAP के नीचे कमजोरी: कीमत औसत खरीद स्तर (VWAP) से नीचे फिसल गई"
-            )
-
-        if bool(exit_row.get("vol_imbalance_bear", False)):
-            reasons.append(
-                "भारी बिकवाली दबाव (Selling Pressure): वॉल्यूम के साथ अचानक सेलिंग आई"
-            )
-
-    else:
-        if (
-            pd.notna(entry_row.get("swing_high"))
-            and exit_row["high"] > entry_row["swing_high"]
-        ):
-            reasons.append(
-                "लिक्विडिटी स्वीप: कीमत पिछले स्विंग हाई (Swing High) के ऊपर जाकर स्टॉप-लॉस हंट कर गई"
-            )
-
-        if bool(exit_row.get("is_spike", False)):
-            reasons.append(
-                "अचानक तेज वोलैटिलिटी स्पाइक: बाज़ार में बड़ी कैंडल के साथ अचानक भारी उछाल आया"
-            )
-
-        if (
-            pd.notna(exit_row.get("vwap"))
-            and exit_row["close"] > exit_row["vwap"]
-        ):
-            reasons.append(
-                "VWAP के ऊपर मजबूती: कीमत औसत बिक्री स्तर (VWAP) के ऊपर निकल गई"
-            )
-
-        if bool(exit_row.get("vol_imbalance_bull", False)):
-            reasons.append(
-                "भारी खरीदारी दबाव (Buying Pressure): वॉल्यूम के साथ अचानक बाइंग आई"
-            )
-
-    if not reasons:
-        reasons.append(
-            "मार्केट स्ट्रक्चर शिफ्ट: ट्रेंड में अचानक बदलाव आने के कारण स्टॉप-लॉस हिट हुआ"
-        )
-
-    return " | ".join(reasons)
-
-
-# ============================================================
-# COSTS AND POSITION SIZING
-# ============================================================
-
-def estimated_cost(price, qty):
-    turnover = abs(price * qty)
-
-    one_side = (
-        SLIPPAGE_BPS + CHARGES_BPS_PER_SIDE
-    ) / 10000.0
-
-    return turnover * one_side
-
-
-def calculate_position_size(
-    capital,
-    entry_price,
-    stop_price,
-    risk_pct=RISK_PER_TRADE,
-    max_exposure_multiple=MAX_EXPOSURE_MULTIPLE,
+def calculate_quantity(
+    equity,
+    entry,
+    stop,
+    risk_pct,
+    max_rupee_risk
 ):
-    risk_budget = max(0.0, capital * risk_pct)
-    stop_distance = abs(entry_price - stop_price)
+    if entry <= 0 or stop <= 0 or entry == stop:
+        return 0
 
-    if (
-        not np.isfinite(entry_price)
-        or not np.isfinite(stop_price)
-        or entry_price <= 0
-        or stop_distance <= 0
-        or risk_budget <= 0
-    ):
-        return 0, 0.0, risk_budget
-
-    cost_per_unit = (
-        entry_price
-        * 2
-        * (SLIPPAGE_BPS + CHARGES_BPS_PER_SIDE)
-        / 10000.0
+    risk_budget = min(
+        equity * risk_pct / 100,
+        max_rupee_risk
     )
 
-    risk_per_unit = stop_distance + cost_per_unit
-    qty_by_risk = int(risk_budget // risk_per_unit)
+    risk_per_unit = abs(entry - stop)
 
-    max_notional = capital * max_exposure_multiple
-    qty_by_exposure = int(max_notional // entry_price)
+    quantity_by_risk = int(
+        risk_budget / risk_per_unit
+    )
 
-    qty = min(qty_by_risk, qty_by_exposure)
+    max_exposure = equity * MAX_EXPOSURE_MULTIPLE
 
-    # Allow 1 unit minimum if single-unit risk is within 5% of capital
-    if qty < 1 and qty_by_exposure >= 1 and risk_per_unit <= (capital * 0.05):
-        qty = 1
+    quantity_by_exposure = int(
+        max_exposure / entry
+    )
 
-    if qty < 1:
-        return 0, 0.0, risk_budget
+    quantity_by_cash = int(
+        equity / entry
+    )
 
-    planned_risk = qty * risk_per_unit
-    return qty, planned_risk, risk_budget
+    quantity = max(
+        0,
+        min(
+            quantity_by_risk,
+            quantity_by_exposure,
+            quantity_by_cash
+        )
+    )
+
+    return quantity
+
+
+# ============================================================
+# EXECUTION COST MODEL
+# ============================================================
+
+def execution_cost(price, quantity, side, slippage_bps,
+                   charges_bps, taxes_bps):
+    rate = (
+        slippage_bps
+        + charges_bps
+        + taxes_bps
+    ) / 10000
+
+    if side == "BUY":
+        return price * (1 + rate)
+
+    return price * (1 - rate)
+
+
+def round_trip_cost_rate(
+    slippage_bps,
+    charges_bps,
+    taxes_bps
+):
+    one_side = (
+        slippage_bps
+        + charges_bps
+        + taxes_bps
+    ) / 10000
+
+    return one_side
 
 
 # ============================================================
@@ -977,1041 +1399,1416 @@ def calculate_position_size(
 
 def run_backtest(
     df,
-    mtf_bias="NEUTRAL",
-    initial_capital=INITIAL_CAPITAL,
-    max_daily_trades=MAX_DAILY_TRADES,
-    execution_interval="15m",
-    risk_pct=RISK_PER_TRADE,
-    daily_loss_pct=MAX_DAILY_LOSS_PCT,
-    consecutive_loss_limit=MAX_CONSECUTIVE_LOSSES,
+    starting_capital,
+    risk_pct,
+    max_rupee_risk,
+    daily_loss_limit_pct,
+    max_daily_trades,
+    max_consecutive_losses,
+    target1_r,
+    final_target_r,
+    partial_pct,
+    max_bars,
+    slippage_bps,
+    charges_bps,
+    taxes_bps
 ):
-    capital = float(initial_capital)
+    """
+    Signal is confirmed at candle close.
+    Entry occurs at the NEXT candle open.
+    Partial booking at Target 1.
+    Remaining quantity exits at final target, SL,
+    reversal, time exit, or end of data.
 
-    trades = []
-    equity_curve = []
+    If SL and target touch in the same candle,
+    stop is assumed first (conservative assumption).
 
-    active_trade = None
+    Gap through stop exits at the available candle open,
+    not at the original stop price.
+    """
 
-    daily_trade_counts = {}
-    daily_realized_pnl = {}
-    daily_start_equity = {}
-
-    consecutive_losses = 0
-
-    total_capital_deployed = 0.0
-    skipped_risk_trades = 0
-
-    is_intraday_interval = execution_interval in (
-        "5m", "15m", "1h"
+    data = df.copy().dropna(
+        subset=["open", "high", "low", "close", "signal"]
     )
 
-    def calculate_pnl(direction, entry, exit_price, qty):
-        if direction == "BUY":
-            return (exit_price - entry) * qty
-        return (entry - exit_price) * qty
+    equity = float(starting_capital)
+    trades = []
+    position = None
 
-    def close_trade(
-        trade,
-        exit_price,
-        exit_time,
-        exit_row,
-        outcome,
-        reason="-",
-        gap=False,
-    ):
-        nonlocal capital, consecutive_losses
+    daily_trades = {}
+    daily_realized = {}
+    daily_consecutive_losses = {}
 
-        remaining_qty = trade["remaining_qty"]
+    cost_rate = round_trip_cost_rate(
+        slippage_bps,
+        charges_bps,
+        taxes_bps
+    )
 
-        if remaining_qty <= 0:
+    def book_exit(pos, raw_price, quantity, timestamp, reason,
+                  bar_row, entry_row):
+        nonlocal equity
+
+        if quantity <= 0:
             return None
 
-        gross = calculate_pnl(
-            trade["direction"],
-            trade["entry_price"],
-            exit_price,
-            remaining_qty,
+        exit_price = execution_cost(
+            raw_price,
+            quantity,
+            "SELL" if pos["side"] == "BUY" else "BUY",
+            slippage_bps,
+            charges_bps,
+            taxes_bps
         )
 
-        exit_cost = estimated_cost(
-            exit_price, remaining_qty
+        if pos["side"] == "BUY":
+            gross = (
+                exit_price - pos["entry_exec"]
+            ) * quantity
+        else:
+            gross = (
+                pos["entry_exec"] - exit_price
+            ) * quantity
+
+        entry_charge = (
+            pos["entry_exec"] * quantity
+            * (charges_bps + taxes_bps) / 10000
         )
 
-        net = gross - exit_cost
-
-        trade["realized_pnl"] += net
-        trade["gross_realized"] += gross
-        trade["remaining_qty"] = 0
-
-        capital += net
-
-        if trade["realized_pnl"] < 0:
-            consecutive_losses += 1
-        elif trade["realized_pnl"] > 0:
-            consecutive_losses = 0
-
-        entry_date = trade["entry_date"]
-
-        daily_realized_pnl[entry_date] = (
-            daily_realized_pnl.get(entry_date, 0.0)
-            + trade["realized_pnl"]
+        exit_charge = (
+            abs(exit_price * quantity)
+            * (charges_bps + taxes_bps) / 10000
         )
 
-        if outcome in ("SL_HIT", "GAP_STOP"):
-            reason = analyze_sl_reason(
-                trade["entry_row"],
-                exit_row,
-                trade["direction"],
+        slippage_cost = (
+            abs(pos["entry_raw"] - pos["entry_exec"])
+            + abs(raw_price - exit_price)
+        ) * quantity
+
+        net = gross - entry_charge - exit_charge
+        equity += net
+
+        reason_hindi = {
+            "SL_HIT": "Stop Loss लगा",
+            "GAP_STOP": "Gap के कारण Stop Loss से खराब भाव पर Exit",
+            "TARGET1": "Target 1 पर Partial Booking",
+            "FINAL_TARGET": "Final Target पूरा",
+            "REVERSAL_EXIT": "विपरीत Reversal संकेत पर Exit",
+            "TIME_EXIT": "अधिकतम ट्रेड अवधि पूरी",
+            "END_OF_DATA": "डेटा समाप्त होने पर Position बंद",
+        }.get(reason, reason)
+
+        if reason in ("SL_HIT", "GAP_STOP"):
+            sl_reason = analyze_sl_reason(
+                entry_row,
+                bar_row,
+                pos["side"]
             )
-            if gap:
-                reason = "गैप ओपनिंग के कारण स्टॉप-लॉस के पार एग्जिट | " + reason
+        else:
+            sl_reason = ""
 
-        record = {
-            "Date": entry_date,
-            "Entry Time": trade["entry_time"],
-            "Exit Time": str(exit_time),
-            "Direction": trade["direction"],
-            "Entry": round(trade["entry_price"], 2),
-            "Exit": round(float(exit_price), 2),
-            "Qty": trade["qty"],
-            "Capital Used": round(
-                trade["capital_used"], 2
-            ),
-            "Outcome": outcome,
-            "Gross PnL": round(
-                trade["gross_realized"], 2
-            ),
-            "Costs": round(
-                trade["total_costs"] + exit_cost, 2
-            ),
-            "PnL": round(
-                trade["realized_pnl"], 2
-            ),
-            "Capital": round(capital, 2),
-            "Risk Budget": round(
-                trade["risk_budget"], 2
-            ),
-            "Planned Risk": round(
-                trade["planned_risk"], 2
-            ),
-            "SL_Reason": reason,
-            "Gap Exit": bool(gap),
+        return {
+            "Entry Time": pos["entry_time"],
+            "Exit Time": timestamp,
+            "Side": pos["side"],
+            "Entry Price": pos["entry_raw"],
+            "Exit Price": raw_price,
+            "Quantity": quantity,
+            "Net P&L": net,
+            "Exit Type": reason,
+            "Exit Reason Hindi": reason_hindi,
+            "SL Reason Hindi": sl_reason,
+            "Capital After Exit": equity,
         }
 
-        return record
+    def analyze_sl_reason(entry_row, exit_row, direction):
+        reasons = []
 
-    def record_partial(
-        trade, exit_price, qty, exit_row
-    ):
-        nonlocal capital
-
-        if qty <= 0:
-            return 0.0
-
-        gross = calculate_pnl(
-            trade["direction"],
-            trade["entry_price"],
-            exit_price,
-            qty,
-        )
-
-        exit_cost = estimated_cost(
-            exit_price, qty
-        )
-
-        net = gross - exit_cost
-
-        trade["realized_pnl"] += net
-        trade["gross_realized"] += gross
-        trade["remaining_qty"] -= qty
-
-        trade["total_costs"] += exit_cost
-        capital += net
-
-        return net
-
-    for i in range(51, len(df)):
-        prev_prev_row = df.iloc[i - 2]
-        prev_row = df.iloc[i - 1]
-        curr_row = df.iloc[i]
-
-        current_date = curr_row["trade_date"]
-        current_time = curr_row["trade_time"]
-
-        if current_date not in daily_trade_counts:
-            daily_trade_counts[current_date] = 0
-            daily_realized_pnl[current_date] = 0.0
-            daily_start_equity[current_date] = capital
-            consecutive_losses = 0
-
-        # ----------------------------------------------------
-        # Manage existing trade first.
-        # ----------------------------------------------------
-
-        if active_trade is not None:
-
-            trade = active_trade
-
-            # Intraday forced exit.
-            if is_intraday_interval and (
-                current_date != trade["entry_date"]
-                or current_time >= time(15, 15)
+        if direction == "BUY":
+            if (
+                pd.notna(entry_row.get("swing_low"))
+                and exit_row["low"] < entry_row["swing_low"]
             ):
-                exit_price = float(curr_row["open"])
-
-                record = close_trade(
-                    trade,
-                    exit_price,
-                    current_time,
-                    curr_row,
-                    "TIME_EXIT",
-                    "इंट्राडे समय सीमा (3:15 PM) समाप्त होने पर स्क्वायर-ऑफ",
+                reasons.append(
+                    "Swing Low के नीचे Liquidity Sweep का संकेत"
                 )
 
-                if record:
-                    trades.append(record)
-
-                active_trade = None
-                equity_curve.append({
-                    "Date": current_date,
-                    "Equity": capital,
-                })
-                continue
-
-            # Conservative gap-aware stop.
-            if trade["direction"] == "BUY":
-                stop_hit = curr_row["low"] <= trade["sl"]
-                target1_hit = (
-                    curr_row["high"] >= trade["target_1"]
-                )
-                target2_hit = (
-                    curr_row["high"] >= trade["target_2"]
-                )
-                gap_through = (
-                    curr_row["open"] < trade["sl"]
+            if bool(exit_row.get("range_spike", False)):
+                reasons.append(
+                    "अचानक बड़ा Candle Range / Volatility Spike"
                 )
 
-            else:
-                stop_hit = curr_row["high"] >= trade["sl"]
-                target1_hit = (
-                    curr_row["low"] <= trade["target_1"]
-                )
-                target2_hit = (
-                    curr_row["low"] <= trade["target_2"]
-                )
-                gap_through = (
-                    curr_row["open"] > trade["sl"]
+            if (
+                pd.notna(exit_row.get("vwap"))
+                and exit_row["close"] < exit_row["vwap"]
+            ):
+                reasons.append(
+                    "कीमत Session VWAP के नीचे बंद हुई"
                 )
 
-            if stop_hit:
-                exit_price = (
-                    float(curr_row["open"])
-                    if gap_through
-                    else float(trade["sl"])
+            if bool(exit_row.get("vol_imbalance_bear", False)):
+                reasons.append(
+                    "OHLCV Candle से Selling Pressure का अनुमान"
                 )
 
-                outcome = (
-                    "GAP_STOP"
-                    if gap_through
-                    else ("BREAKEVEN_EXIT" if trade["target1_done"] else "SL_HIT")
+        else:
+            if (
+                pd.notna(entry_row.get("swing_high"))
+                and exit_row["high"] > entry_row["swing_high"]
+            ):
+                reasons.append(
+                    "Swing High के ऊपर Liquidity Sweep का संकेत"
                 )
 
-                record = close_trade(
-                    trade,
-                    exit_price,
-                    current_time,
-                    curr_row,
-                    outcome,
-                    "Target 1 मिलने के बाद सुरक्षित ब्रेकइवन (Breakeven) एग्जिट" if trade["target1_done"] else "-",
-                    gap=gap_through,
+            if bool(exit_row.get("range_spike", False)):
+                reasons.append(
+                    "अचानक बड़ा Candle Range / Volatility Spike"
                 )
 
-                if record:
-                    trades.append(record)
-
-                active_trade = None
-
-                equity_curve.append({
-                    "Date": current_date,
-                    "Equity": capital,
-                })
-                continue
-
-            # Target 1: book 50% once.
-            if target1_hit and not trade["target1_done"]:
-                partial_qty = max(
-                    1,
-                    int(trade["qty"] * 0.50),
+            if (
+                pd.notna(exit_row.get("vwap"))
+                and exit_row["close"] > exit_row["vwap"]
+            ):
+                reasons.append(
+                    "कीमत Session VWAP के ऊपर बंद हुई"
                 )
 
-                partial_qty = min(
-                    partial_qty,
-                    trade["remaining_qty"],
+            if bool(exit_row.get("vol_imbalance_bull", False)):
+                reasons.append(
+                    "OHLCV Candle से Buying Pressure का अनुमान"
                 )
 
-                record_partial(
-                    trade,
-                    trade["target_1"],
-                    partial_qty,
-                    curr_row,
-                )
-
-                trade["target1_done"] = True
-
-                if trade["direction"] == "BUY":
-                    trade["sl"] = max(
-                        trade["sl"],
-                        trade["entry_price"]
-                        + trade["entry_price"] * 0.0005,
-                    )
-                else:
-                    trade["sl"] = min(
-                        trade["sl"],
-                        trade["entry_price"]
-                        - trade["entry_price"] * 0.0005,
-                    )
-
-            # Target 2: close remaining quantity.
-            if target2_hit and trade["remaining_qty"] > 0:
-                record = close_trade(
-                    trade,
-                    trade["target_2"],
-                    current_time,
-                    curr_row,
-                    "TARGET_2",
-                )
-
-                if record:
-                    trades.append(record)
-
-                active_trade = None
-
-                equity_curve.append({
-                    "Date": current_date,
-                    "Equity": capital,
-                })
-                continue
-
-            # Reversal exit: only when close confirms reversal.
-            reversal, reversal_message = (
-                detect_sudden_reversal(
-                    curr_row, trade["direction"]
-                )
+        if not reasons:
+            reasons.append(
+                "उपलब्ध OHLCV से निश्चित SL कारण प्रमाणित नहीं हुआ"
             )
 
-            if reversal:
-                adverse_close = (
-                    curr_row["close"] < trade["entry_price"]
-                    if trade["direction"] == "BUY"
-                    else curr_row["close"] > trade["entry_price"]
+        return " | ".join(reasons)
+
+    for i in range(1, len(data)):
+        timestamp = data.index[i]
+        row = data.iloc[i]
+        previous = data.iloc[i - 1]
+        date_key = timestamp.date()
+
+        daily_trades.setdefault(date_key, 0)
+        daily_realized.setdefault(date_key, 0.0)
+        daily_consecutive_losses.setdefault(date_key, 0)
+
+        # ----------------------------------------------------
+        # MANAGE OPEN POSITION
+        # ----------------------------------------------------
+
+        if position is not None:
+            position["bars_held"] += 1
+
+            side = position["side"]
+            stop = position["stop"]
+            target1 = position["target1"]
+            final_target = position["final_target"]
+
+            stop_hit = False
+            target1_hit = False
+            final_hit = False
+            gap_stop = False
+
+            if side == "BUY":
+                if row["open"] <= stop:
+                    stop_hit = True
+                    gap_stop = True
+                    stop_price = float(row["open"])
+                elif row["low"] <= stop:
+                    stop_hit = True
+                    stop_price = stop
+                else:
+                    stop_price = stop
+
+                if not stop_hit:
+                    target1_hit = row["high"] >= target1
+                    final_hit = row["high"] >= final_target
+
+            else:
+                if row["open"] >= stop:
+                    stop_hit = True
+                    gap_stop = True
+                    stop_price = float(row["open"])
+                elif row["high"] >= stop:
+                    stop_hit = True
+                    stop_price = stop
+                else:
+                    stop_price = stop
+
+                if not stop_hit:
+                    target1_hit = row["low"] <= target1
+                    final_hit = row["low"] <= final_target
+
+            # Conservative: SL first if SL and target touch together.
+            if stop_hit:
+                reason = "GAP_STOP" if gap_stop else "SL_HIT"
+
+                record = book_exit(
+                    position,
+                    stop_price,
+                    position["remaining_qty"],
+                    timestamp,
+                    reason,
+                    row,
+                    position["entry_row"]
                 )
 
-                if adverse_close:
-                    record = close_trade(
-                        trade,
-                        float(curr_row["close"]),
-                        current_time,
-                        curr_row,
-                        "REVERSAL_EXIT",
-                        reversal_message,
+                if record:
+                    trades.append(record)
+                    daily_realized[date_key] += record["Net P&L"]
+
+                    if record["Net P&L"] < 0:
+                        daily_consecutive_losses[date_key] += 1
+                    else:
+                        daily_consecutive_losses[date_key] = 0
+
+                position = None
+
+            else:
+                # Partial Target 1
+                if target1_hit and not position["target1_done"]:
+                    partial_qty = max(
+                        1,
+                        int(
+                            position["initial_qty"]
+                            * partial_pct / 100
+                        )
+                    )
+
+                    partial_qty = min(
+                        partial_qty,
+                        position["remaining_qty"]
+                    )
+
+                    record = book_exit(
+                        position,
+                        target1,
+                        partial_qty,
+                        timestamp,
+                        "TARGET1",
+                        row,
+                        position["entry_row"]
                     )
 
                     if record:
                         trades.append(record)
+                        daily_realized[date_key] += record["Net P&L"]
 
-                    active_trade = None
+                    position["remaining_qty"] -= partial_qty
+                    position["target1_done"] = True
 
-                    equity_curve.append({
-                        "Date": current_date,
-                        "Equity": capital,
-                    })
-                    continue
+                    # Move remaining SL to entry after partial booking.
+                    position["stop"] = position["entry_raw"]
 
-        # ----------------------------------------------------
-        # New entries: signal candle is previous completed bar.
-        # Execution is at current candle OPEN.
-        # ----------------------------------------------------
-
-        if active_trade is None:
-
-            if daily_trade_counts[current_date] >= max_daily_trades:
-                continue
-
-            day_start = daily_start_equity[current_date]
-
-            day_loss_limit = (
-                day_start * daily_loss_pct
-            )
-
-            if (
-                daily_realized_pnl[current_date]
-                <= -day_loss_limit
-            ):
-                continue
-
-            if consecutive_losses >= consecutive_loss_limit:
-                continue
-
-            if is_intraday_interval:
+                # Final Target
                 if (
-                    current_time < time(9, 15)
-                    or current_time >= time(14, 45)
+                    position is not None
+                    and final_hit
+                    and position["remaining_qty"] > 0
                 ):
-                    continue
+                    record = book_exit(
+                        position,
+                        final_target,
+                        position["remaining_qty"],
+                        timestamp,
+                        "FINAL_TARGET",
+                        row,
+                        position["entry_row"]
+                    )
 
-            buy_ready, sell_ready, _, _ = (
-                run_unified_signal_engine(
-                    prev_prev_row,
-                    prev_row,
-                )
-            )
+                    if record:
+                        trades.append(record)
+                        daily_realized[date_key] += record["Net P&L"]
 
-            if buy_ready and sell_ready:
-                continue
+                        if record["Net P&L"] < 0:
+                            daily_consecutive_losses[date_key] += 1
+                        else:
+                            daily_consecutive_losses[date_key] = 0
 
-            if not buy_ready and not sell_ready:
-                continue
+                    position = None
 
-            direction = "BUY" if buy_ready else "SELL"
+                # Trailing SL after Target 1
+                if position is not None and position["target1_done"]:
+                    atr_now = row.get("atr_14", np.nan)
 
-            entry_price = float(curr_row["open"])
+                    if np.isfinite(atr_now) and atr_now > 0:
+                        if side == "BUY":
+                            new_stop = float(
+                                row["close"] - 1.2 * atr_now
+                            )
+                            position["stop"] = max(
+                                position["stop"],
+                                new_stop
+                            )
+                        else:
+                            new_stop = float(
+                                row["close"] + 1.2 * atr_now
+                            )
+                            position["stop"] = min(
+                                position["stop"],
+                                new_stop
+                            )
 
-            atr = prev_row["atr_14"]
+                # Reversal Exit
+                if position is not None:
+                    opposite = (
+                        "SELL" if side == "BUY" else "BUY"
+                    )
 
-            if pd.isna(atr) or atr <= 0:
-                continue
+                    reversal, reversal_reasons = detect_reversal(
+                        row,
+                        side
+                    )
 
-            sl_price = compute_protective_sl(
-                prev_row,
-                direction,
-                float(atr),
-                entry_price,
-            )
+                    if reversal:
+                        record = book_exit(
+                            position,
+                            float(row["close"]),
+                            position["remaining_qty"],
+                            timestamp,
+                            "REVERSAL_EXIT",
+                            row,
+                            position["entry_row"]
+                        )
 
-            stop_distance = (
-                entry_price - sl_price
-                if direction == "BUY"
-                else sl_price - entry_price
-            )
+                        if record:
+                            record["Exit Reason Hindi"] = (
+                                " | ".join(reversal_reasons)
+                            )
+                            trades.append(record)
+                            daily_realized[date_key] += record["Net P&L"]
 
-            if stop_distance <= 0:
-                continue
+                            if record["Net P&L"] < 0:
+                                daily_consecutive_losses[date_key] += 1
+                            else:
+                                daily_consecutive_losses[date_key] = 0
 
-            qty, planned_risk, risk_budget = (
-                calculate_position_size(
-                    capital,
-                    entry_price,
-                    sl_price,
-                    risk_pct,
-                )
-            )
+                        position = None
 
-            if qty < 1:
-                skipped_risk_trades += 1
-                continue
+                # Time Exit
+                if (
+                    position is not None
+                    and position["bars_held"] >= max_bars
+                ):
+                    record = book_exit(
+                        position,
+                        float(row["close"]),
+                        position["remaining_qty"],
+                        timestamp,
+                        "TIME_EXIT",
+                        row,
+                        position["entry_row"]
+                    )
 
-            entry_cost = estimated_cost(
-                entry_price, qty
-            )
+                    if record:
+                        trades.append(record)
+                        daily_realized[date_key] += record["Net P&L"]
 
-            capital -= entry_cost
+                    position = None
 
-            if direction == "BUY":
-                target1 = (
-                    entry_price + 1.5 * stop_distance
-                )
-                target2 = (
-                    entry_price + 2.2 * stop_distance
-                )
-            else:
-                target1 = (
-                    entry_price - 1.5 * stop_distance
-                )
-                target2 = (
-                    entry_price - 2.2 * stop_distance
-                )
+        # ----------------------------------------------------
+        # ENTRY CONTROL
+        # ----------------------------------------------------
 
-            capital_used = (
-                entry_price * qty / 5.0
-            )
+        if position is not None:
+            continue
 
-            total_capital_deployed += capital_used
+        if previous["signal"] not in ("BUY", "SELL"):
+            continue
 
-            active_trade = {
-                "entry_date": current_date,
-                "entry_time": str(current_time),
-                "direction": direction,
-                "entry_price": entry_price,
-                "sl": float(sl_price),
-                "target_1": float(target1),
-                "target_2": float(target2),
-                "qty": qty,
-                "remaining_qty": qty,
-                "capital_used": capital_used,
-                "risk_budget": risk_budget,
-                "planned_risk": planned_risk,
-                "target1_done": False,
-                "entry_row": prev_row.copy(),
-                "realized_pnl": -entry_cost,
-                "gross_realized": 0.0,
-                "total_costs": entry_cost,
-            }
+        if daily_trades[date_key] >= max_daily_trades:
+            continue
 
-            daily_trade_counts[current_date] += 1
+        daily_loss_limit = (
+            starting_capital
+            * daily_loss_limit_pct / 100
+        )
 
-        equity_curve.append({
-            "Date": current_date,
-            "Equity": capital,
-        })
+        if daily_realized[date_key] <= -daily_loss_limit:
+            continue
+
+        if (
+            daily_consecutive_losses[date_key]
+            >= max_consecutive_losses
+        ):
+            continue
+
+        side = previous["signal"]
+
+        entry_raw = float(row["open"])
+
+        if not np.isfinite(entry_raw) or entry_raw <= 0:
+            continue
+
+        stop = compute_stop(
+            entry_raw,
+            previous,
+            side
+        )
+
+        if stop is None:
+            continue
+
+        risk_distance = abs(entry_raw - stop)
+
+        if risk_distance <= 0:
+            continue
+
+        qty = calculate_quantity(
+            equity,
+            entry_raw,
+            stop,
+            risk_pct,
+            max_rupee_risk
+        )
+
+        if qty <= 0:
+            continue
+
+        entry_exec = execution_cost(
+            entry_raw,
+            qty,
+            side,
+            slippage_bps,
+            charges_bps,
+            taxes_bps
+        )
+
+        # Use actual risk distance for target levels.
+        if side == "BUY":
+            target1 = entry_raw + risk_distance * target1_r
+            final_target = entry_raw + risk_distance * final_target_r
+        else:
+            target1 = entry_raw - risk_distance * target1_r
+            final_target = entry_raw - risk_distance * final_target_r
+
+        position = {
+            "side": side,
+            "entry_time": timestamp,
+            "entry_raw": entry_raw,
+            "entry_exec": entry_exec,
+            "stop": stop,
+            "target1": target1,
+            "final_target": final_target,
+            "initial_qty": qty,
+            "remaining_qty": qty,
+            "target1_done": False,
+            "bars_held": 0,
+            "entry_row": previous
+        }
+
+        daily_trades[date_key] += 1
 
     # --------------------------------------------------------
-    # Close remaining position at final available candle.
+    # FORCE CLOSE LAST POSITION
     # --------------------------------------------------------
 
-    if active_trade is not None:
-        last_row = df.iloc[-1]
-        final_price = float(last_row["close"])
+    if position is not None:
+        last_row = data.iloc[-1]
+        last_time = data.index[-1]
 
-        record = close_trade(
-            active_trade,
-            final_price,
-            last_row["trade_time"],
-            last_row,
+        record = book_exit(
+            position,
+            float(last_row["close"]),
+            position["remaining_qty"],
+            last_time,
             "END_OF_DATA",
-            "बैकटेस्ट अवधि समाप्त होने पर खुला ट्रेड बंद किया गया",
+            last_row,
+            position["entry_row"]
         )
 
         if record:
             trades.append(record)
 
-        active_trade = None
+    trades_df = pd.DataFrame(trades)
+
+    if trades_df.empty:
+        return trades_df, equity
+
+    trades_df["Cumulative P&L"] = (
+        trades_df["Net P&L"].cumsum()
+    )
+
+    trades_df["Equity"] = (
+        starting_capital
+        + trades_df["Cumulative P&L"]
+    )
+
+    return trades_df, equity
+
+
+# ============================================================
+# CURRENT SIGNAL REASONS
+# ============================================================
+
+def current_signal_explanation(row):
+    signal = row["signal"]
+
+    if signal == "BUY":
+        return (
+            "BUY क्यों चुना गया?",
+            row.get(
+                "signal_reasons",
+                "BUY के लिए आवश्यक Confluence मिला।"
+            )
+        )
+
+    if signal == "SELL":
+        return (
+            "SELL क्यों चुना गया?",
+            row.get(
+                "signal_reasons",
+                "SELL के लिए आवश्यक Confluence मिला।"
+            )
+        )
+
+    reason = row.get(
+        "signal_reason",
+        "अभी पर्याप्त शर्तें पूरी नहीं हुईं।"
+    )
 
     return (
-        pd.DataFrame(trades),
-        capital,
-        total_capital_deployed,
-        pd.DataFrame(equity_curve),
-        skipped_risk_trades,
+        "अभी WAIT क्यों है?",
+        reason
     )
 
 
 # ============================================================
-# PERFORMANCE METRICS
+# CHART
 # ============================================================
 
-def performance_metrics(trades_df, final_capital, equity_df, init_cap=INITIAL_CAPITAL):
-    if trades_df.empty:
-        return {
-            "total": 0,
-            "wins": 0,
-            "losses": 0,
-            "win_rate": 0.0,
-            "net_pnl": final_capital - init_cap,
-            "profit_factor": 0.0,
-            "max_drawdown": 0.0,
-        }
+def make_price_chart(df, title):
+    chart = df.tail(300)
 
-    pnl = trades_df["PnL"].astype(float)
+    fig = go.Figure()
 
-    wins = int((pnl > 0).sum())
-    losses = int((pnl < 0).sum())
+    fig.add_trace(
+        go.Candlestick(
+            x=chart.index,
+            open=chart["open"],
+            high=chart["high"],
+            low=chart["low"],
+            close=chart["close"],
+            name="Price"
+        )
+    )
 
-    gross_profit = float(pnl[pnl > 0].sum())
-    gross_loss = abs(float(pnl[pnl < 0].sum()))
+    fig.add_trace(
+        go.Scatter(
+            x=chart.index,
+            y=chart["ema_20"],
+            name="EMA 20",
+            line=dict(width=1)
+        )
+    )
 
-    if gross_loss > 0:
-        profit_factor = gross_profit / gross_loss
-    else:
-        profit_factor = float("inf") if gross_profit > 0 else 0.0
+    fig.add_trace(
+        go.Scatter(
+            x=chart.index,
+            y=chart["ema_50"],
+            name="EMA 50",
+            line=dict(width=1)
+        )
+    )
 
-    win_rate = wins / len(trades_df) * 100
+    fig.add_trace(
+        go.Scatter(
+            x=chart.index,
+            y=chart["vwap"],
+            name="Session VWAP",
+            line=dict(width=1, dash="dot")
+        )
+    )
 
-    max_drawdown = 0.0
+    buys = chart[chart["signal"] == "BUY"]
+    sells = chart[chart["signal"] == "SELL"]
 
-    if not equity_df.empty:
-        curve = equity_df["Equity"].astype(float)
+    fig.add_trace(
+        go.Scatter(
+            x=buys.index,
+            y=buys["low"],
+            mode="markers",
+            name="BUY",
+            marker=dict(
+                symbol="triangle-up",
+                size=11,
+                color="green"
+            )
+        )
+    )
 
-        running_peak = curve.cummax()
-        drawdown = (
-            (running_peak - curve)
-            / running_peak.replace(0, np.nan)
-        ) * 100
+    fig.add_trace(
+        go.Scatter(
+            x=sells.index,
+            y=sells["high"],
+            mode="markers",
+            name="SELL",
+            marker=dict(
+                symbol="triangle-down",
+                size=11,
+                color="red"
+            )
+        )
+    )
 
-        max_drawdown = float(
-            drawdown.max()
-        ) if drawdown.notna().any() else 0.0
+    fig.update_layout(
+        title=title,
+        height=520,
+        template="plotly_dark",
+        xaxis_rangeslider_visible=False,
+        margin=dict(l=5, r=5, t=45, b=5),
+        legend=dict(
+            orientation="h",
+            yanchor="bottom",
+            y=1.02,
+            xanchor="left",
+            x=0
+        )
+    )
+
+    return fig
+
+
+# ============================================================
+# METRICS
+# ============================================================
+
+def calculate_backtest_metrics(trades, initial_capital):
+    if trades.empty:
+        return {}
+
+    pnl = trades["Net P&L"]
+
+    wins = pnl[pnl > 0]
+    losses = pnl[pnl < 0]
+
+    total = len(trades)
+    win_rate = len(wins) / total * 100
+
+    gross_profit = wins.sum()
+    gross_loss = abs(losses.sum())
+
+    profit_factor = (
+        gross_profit / gross_loss
+        if gross_loss > 0
+        else np.inf
+    )
+
+    equity = (
+        initial_capital + pnl.cumsum()
+    )
+
+    peak = equity.cummax()
+    drawdown = (equity - peak) / peak * 100
+    max_drawdown = abs(drawdown.min())
+
+    avg_win = wins.mean() if len(wins) else 0
+    avg_loss = losses.mean() if len(losses) else 0
+
+    expectancy = pnl.mean()
 
     return {
-        "total": len(trades_df),
-        "wins": wins,
-        "losses": losses,
-        "win_rate": win_rate,
-        "net_pnl": final_capital - init_cap,
-        "profit_factor": profit_factor,
-        "max_drawdown": max_drawdown,
+        "Total Trades": total,
+        "Winning Trades": len(wins),
+        "Losing Trades": len(losses),
+        "Win Rate": win_rate,
+        "Net P&L": pnl.sum(),
+        "Ending Capital": initial_capital + pnl.sum(),
+        "Profit Factor": profit_factor,
+        "Maximum Drawdown": max_drawdown,
+        "Average Win": avg_win,
+        "Average Loss": avg_loss,
+        "Expectancy": expectancy
     }
 
 
 # ============================================================
-# STREAMLIT DASHBOARD
+# MAIN APPLICATION
 # ============================================================
 
-st.title(
-    "Master Pro ICT + SMC + Price Action Dashboard"
+if run_button:
+    st.cache_data.clear()
+
+with st.spinner("Market Data डाउनलोड और विश्लेषण हो रहा है..."):
+    raw, data_note, actual_period, actual_interval = fetch_data(
+        symbol,
+        period,
+        interval
+    )
+
+if data_note:
+    st.info(data_note)
+
+if raw.empty:
+    st.error(
+        "डेटा उपलब्ध नहीं है। Symbol, timeframe या Yahoo Finance "
+        "की data availability जाँचें।"
+    )
+    st.stop()
+
+if len(raw) < 80:
+    st.error(
+        "इस timeframe में पर्याप्त historical candles नहीं हैं। "
+        "कृपया अधिक डेटा या Daily timeframe चुनें।"
+    )
+    st.stop()
+
+df = compute_indicators(raw)
+
+with st.spinner("Multi-Timeframe Analysis और Signal Engine चल रहा है..."):
+    df = add_mtf_columns(df, actual_interval)
+    df = generate_signal_frame(df)
+
+last = df.iloc[-1]
+previous = df.iloc[-2]
+
+# ============================================================
+# MARKET OVERVIEW
+# ============================================================
+
+st.header("📊 Market Overview")
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric(
+    "Instrument",
+    instrument
 )
 
-st.caption(
-    "Research / Paper Backtest Mode — Live Trading is not enabled."
+c2.metric(
+    "Latest Price",
+    f"₹{last['close']:,.2f}"
 )
 
-with st.sidebar:
-    st.header("Market Settings")
+c3.metric(
+    "RSI 14",
+    f"{last['rsi_14']:.2f}"
+    if pd.notna(last["rsi_14"])
+    else "N/A"
+)
 
-    category = st.selectbox(
-        "Select Market Category",
-        list(MARKET_SYMBOLS.keys()),
+c4.metric(
+    "ADX",
+    f"{last['adx']:.2f}"
+    if pd.notna(last["adx"])
+    else "N/A"
+)
+
+c1, c2, c3, c4 = st.columns(4)
+
+c1.metric(
+    "MTF Bias",
+    str(last["mtf_bias"])
+)
+
+c2.metric(
+    "BUY Votes",
+    int(last["buy_votes"])
+)
+
+c3.metric(
+    "SELL Votes",
+    int(last["sell_votes"])
+)
+
+c4.metric(
+    "Relative Volume",
+    f"{last['relative_volume']:.2f}x"
+    if pd.notna(last["relative_volume"])
+    else "N/A"
+)
+
+# ============================================================
+# FINAL SIGNAL
+# ============================================================
+
+st.header("🎯 Final Trading Signal")
+
+signal = last["signal"]
+
+if signal == "BUY":
+    st.success("🟢 BUY SETUP")
+elif signal == "SELL":
+    st.error("🔴 SELL SETUP")
+else:
+    st.warning("🟡 WAIT - अभी ट्रेड न लें")
+
+reason_title, reason_text = current_signal_explanation(last)
+
+st.subheader(reason_title)
+st.write(reason_text if reason_text else "अभी कोई स्पष्ट कारण उपलब्ध नहीं है।")
+
+with st.expander("Signal की पूरी जाँच / Confluence Details", expanded=True):
+    st.write(
+        "**Indicator Votes:**",
+        f"BUY {int(last['buy_votes'])} | SELL {int(last['sell_votes'])}"
     )
 
-    selected_stock = st.selectbox(
-        "Select Asset",
-        list(MARKET_SYMBOLS[category].keys()),
+    st.write(
+        "**MTF Bias:**",
+        last["mtf_bias"]
     )
 
-    symbol = MARKET_SYMBOLS[category][selected_stock]
-
-    timeframe = st.selectbox(
-        "Execution Timeframe",
-        ["15m", "5m", "1h", "1d", "1mo"],
-        index=0,
+    st.write(
+        "**Trend:**",
+        "Bullish" if last["close"] > last["ema_50"]
+        else "Bearish"
     )
 
-    period_option = st.selectbox(
-        "Backtest History Period",
-        list(PERIOD_MAP.keys()),
-        index=2,
+    st.write(
+        "**VWAP:**",
+        "कीमत VWAP के ऊपर"
+        if last["close"] > last["vwap"]
+        else "कीमत VWAP के नीचे"
+        if pd.notna(last["vwap"])
+        else "VWAP उपलब्ध नहीं"
     )
 
-    daily_limit = st.slider(
-        "Max Trades Per Day",
-        min_value=1,
-        max_value=15,
-        value=MAX_DAILY_TRADES,
+    st.write(
+        "**Liquidity Sweep:**",
+        "Bullish" if last["bull_liq_sweep"]
+        else "Bearish" if last["bear_liq_sweep"]
+        else "नहीं मिला"
     )
 
-    st.divider()
-
-    st.header("Capital & Risk Controls")
-
-    user_capital = st.number_input(
-        "Initial Capital (₹)",
-        min_value=10000.0,
-        max_value=5000000.0,
-        value=INITIAL_CAPITAL,
-        step=10000.0,
+    st.write(
+        "**FVG:**",
+        "Bullish" if last["bull_fvg"]
+        else "Bearish" if last["bear_fvg"]
+        else "नहीं मिला"
     )
 
-    risk_percent = st.slider(
-        "Risk Per Trade (%)",
-        min_value=0.5,
-        max_value=3.0,
-        value=1.5,
-        step=0.25,
+    st.write(
+        "**Market Structure:**",
+        "Bullish MSS/BOS" if last["bull_mss"]
+        else "Bearish MSS/BOS" if last["bear_mss"]
+        else "स्पष्ट Break नहीं"
     )
 
-    daily_loss_percent = st.slider(
-        "Maximum Daily Loss (%)",
-        min_value=1.0,
-        max_value=6.0,
-        value=4.0,
-        step=0.5,
+# ============================================================
+# TRADE PLAN
+# ============================================================
+
+st.header("🛡️ Risk Management और Trade Plan")
+
+if signal in ("BUY", "SELL"):
+    reference_entry = float(last["close"])
+
+    reference_stop = compute_stop(
+        reference_entry,
+        last,
+        signal
     )
 
-    consecutive_limit = st.slider(
-        "Stop After Consecutive Losses",
-        min_value=2,
-        max_value=10,
-        value=5,
-    )
-
-    st.caption(
-        "Risk limits are simulation controls. "
-        "Actual gap losses can exceed planned risk."
-    )
-
-
-if st.button("Run Analysis", type="primary"):
-
-    actual_period = PERIOD_MAP[period_option]
-
-    with st.spinner("Downloading market data and calculating indicators..."):
-
-        df_exec, api_note = fetch_data(
-            symbol,
-            period=actual_period,
-            interval=timeframe,
+    if reference_stop is not None:
+        risk_distance = abs(
+            reference_entry - reference_stop
         )
 
-        if api_note:
-            st.info(api_note)
+        risk_budget = min(
+            capital * risk_pct / 100,
+            max_rupee_risk
+        )
 
-        if df_exec.empty or len(df_exec) < 60:
-            st.error(
-                "डेटा उपलब्ध नहीं है या पर्याप्त candles नहीं हैं। "
-                "कृपया दूसरा timeframe या period चुनें।"
+        qty = calculate_quantity(
+            capital,
+            reference_entry,
+            reference_stop,
+            risk_pct,
+            max_rupee_risk
+        )
+
+        if signal == "BUY":
+            target1 = (
+                reference_entry + risk_distance * target1_r
             )
-
+            target2 = (
+                reference_entry + risk_distance * final_target_r
+            )
         else:
-            df_ind = compute_all_indicators(df_exec)
-
-            mtf_overall, monthly_b, daily_b, hourly_b = (
-                get_mtf_bias(symbol)
+            target1 = (
+                reference_entry - risk_distance * target1_r
+            )
+            target2 = (
+                reference_entry - risk_distance * final_target_r
             )
 
-            latest_row = df_ind.iloc[-1]
+        t1, t2, t3, t4 = st.columns(4)
 
-            v_buy, v_sell = module_indicator_voting(
-                latest_row
-            )
+        t1.metric(
+            "Reference Entry",
+            f"₹{reference_entry:,.2f}"
+        )
 
-            smc_bull, smc_bear = module_smc_ict(
-                latest_row
-            )
+        t2.metric(
+            "Stop Loss",
+            f"₹{reference_stop:,.2f}"
+        )
 
-            rev_buy_alert, rev_buy_msg = (
-                detect_sudden_reversal(
-                    latest_row, "SELL"
-                )
-            )
+        t3.metric(
+            "Target 1",
+            f"₹{target1:,.2f}"
+        )
 
-            rev_sell_alert, rev_sell_msg = (
-                detect_sudden_reversal(
-                    latest_row, "BUY"
-                )
-            )
+        t4.metric(
+            "Final Target",
+            f"₹{target2:,.2f}"
+        )
 
-            (
-                trades_df,
-                final_capital,
-                total_cap_used,
-                equity_df,
-                skipped_risk_trades,
-            ) = run_backtest(
-                df_ind,
-                mtf_overall,
-                initial_capital=user_capital,
-                max_daily_trades=daily_limit,
-                execution_interval=timeframe,
-                risk_pct=risk_percent / 100,
-                daily_loss_pct=daily_loss_percent / 100,
-                consecutive_loss_limit=consecutive_limit,
-            )
+        t1, t2, t3 = st.columns(3)
 
-            st.subheader(
-                "Unified Engine: Voting + SMC/ICT + Price Action + Reversal Radar"
-            )
+        t1.metric(
+            "Suggested Quantity",
+            qty
+        )
 
-            col1, col2, col3, col4 = st.columns(4)
+        t2.metric(
+            "Maximum Planned Risk",
+            f"₹{risk_budget:,.2f}"
+        )
 
-            col1.metric(
-                "Buy / Sell Votes",
-                f"{v_buy} / {v_sell}",
-            )
+        t3.metric(
+            "Partial Booking",
+            f"{partial_pct}%"
+        )
 
-            col2.metric(
-                "MTF Bias (1M/1D/1H)",
-                f"{monthly_b}/{daily_b}/{hourly_b}",
-            )
-
-            col3.metric(
-                "SMC + ICT Signal",
-                (
-                    "BULLISH" if smc_bull
-                    else "BEARISH" if smc_bear
-                    else "NEUTRAL"
-                ),
-            )
-
-            reversal_status = (
-                "BULL REVERSAL" if rev_buy_alert
-                else "BEAR REVERSAL" if rev_sell_alert
-                else "STABLE"
-            )
-
-            col4.metric(
-                "Reversal Radar",
-                reversal_status,
-            )
-
-            st.caption(
-                "Current MTF display is not reused as a fixed "
-                "historical backtest bias. Historical signals use "
-                "the execution-data MTF proxy."
-            )
-
-            st.divider()
-
-            st.subheader(
-                "Backtest Performance & Capital Summary"
-            )
-
-            if trades_df.empty:
-                st.warning(
-                    "इस अवधि में कोई valid trade execute नहीं हुआ। "
-                    "Risk filter के कारण भी trades skip हो सकते हैं।"
-                )
-
-            metrics = performance_metrics(
-                trades_df,
-                final_capital,
-                equity_df,
-                init_cap=user_capital,
-            )
-
-            if not trades_df.empty:
-                sl_df = trades_df[
-                    trades_df["Outcome"].isin(
-                        ["SL_HIT", "GAP_STOP"]
-                    )
-                ]
-
-                reversal_df = trades_df[
-                    trades_df["Outcome"] == "REVERSAL_EXIT"
-                ]
-
-                target_df = trades_df[
-                    trades_df["Outcome"] == "TARGET_2"
-                ]
-
-                time_df = trades_df[
-                    trades_df["Outcome"] == "TIME_EXIT"
-                ]
-
-                be_df = trades_df[
-                    trades_df["Outcome"] == "BREAKEVEN_EXIT"
-                ]
-
-                end_df = trades_df[
-                    trades_df["Outcome"] == "END_OF_DATA"
-                ]
-
-            else:
-                sl_df = pd.DataFrame()
-                reversal_df = pd.DataFrame()
-                target_df = pd.DataFrame()
-                time_df = pd.DataFrame()
-                be_df = pd.DataFrame()
-                end_df = pd.DataFrame()
-
-            m1, m2, m3, m4 = st.columns(4)
-
-            m1.metric(
-                "कुल ट्रेड (Total Trades)",
-                metrics["total"],
-            )
-
-            m2.metric(
-                "Win Rate",
-                f"{metrics['win_rate']:.2f}%",
-            )
-
-            m3.metric(
-                "Profit Factor",
-                (
-                    "∞"
-                    if np.isinf(metrics["profit_factor"])
-                    else f"{metrics['profit_factor']:.2f}"
-                ),
-            )
-
-            m4.metric(
-                "Max Drawdown",
-                f"{metrics['max_drawdown']:.2f}%",
-            )
-
-            c1, c2, c3 = st.columns(3)
-
-            c1.metric(
-                "Net PnL",
-                f"₹{metrics['net_pnl']:,.2f}",
-            )
-
-            c2.metric(
-                "Final Capital",
-                f"₹{final_capital:,.2f}",
-            )
-
-            c3.metric(
-                "Capital Used (Estimated Margin)",
-                f"₹{total_cap_used:,.2f}",
-            )
-
-            st.divider()
-
-            st.subheader(
-                "Exit Classification — अलग-अलग गिनती"
-            )
-
-            x1, x2, x3, x4, x5 = st.columns(5)
-
-            x1.metric(
-                "Actual SL Hits",
-                len(sl_df),
-            )
-
-            x2.metric(
-                "Reversal Exits",
-                len(reversal_df),
-            )
-
-            x3.metric(
-                "Target 2",
-                len(target_df),
-            )
-
-            x4.metric(
-                "Time Exits",
-                len(time_df),
-            )
-
-            x5.metric(
-                "Breakeven",
-                len(be_df),
-            )
-
-            st.caption(
-                f"Risk filter से छोड़े गए trades: {skipped_risk_trades} | "
-                f"अंतिम candle पर बंद हुए trades: {len(end_df)}"
-            )
-
-            st.divider()
-
-            if not trades_df.empty:
-
-                # ----------------------------------------------------
-                # MOBILE-FRIENDLY HINDI SL HIT REASONS CARDS
-                # ----------------------------------------------------
-                if not sl_df.empty:
-                    st.subheader(
-                        "स्टॉप-लॉस (SL Hit) होने के कारण — हिंदी विवरण (Mobile View)"
-                    )
-
-                    for idx, (_, row) in enumerate(sl_df.iterrows(), start=1):
-                        with st.container(border=True):
-                            st.markdown(
-                                f"#### #{idx} | तारीख: {row['Date']} ({row['Direction']})"
-                            )
-                            st.markdown(
-                                f"**एंट्री समय:** `{row['Entry Time']}` ➔ **एग्जिट समय:** `{row['Exit Time']}`"
-                            )
-                            st.markdown(
-                                f"**एंट्री प्राइस:** `₹{row['Entry']}` ➔ **SL एग्जिट प्राइस:** `₹{row['Exit']}`"
-                            )
-                            st.markdown(
-                                f"**कुल नुकसान (Net PnL):** :red[**₹{row['PnL']:,.2f}**] (बची हुई कैपिटल: ₹{row['Capital']:,.2f})"
-                            )
-                            st.info(
-                                f"**SL हिट होने का मुख्य कारण:**\n\n{row['SL_Reason']}"
-                            )
-                            st.caption(
-                                f"एग्जिट प्रकार: {row['Outcome']} | निर्धारित रिस्क: ₹{row['Planned Risk']:.2f} | ब्रोकरेज/चार्ज: ₹{row['Costs']:.2f}"
-                            )
-
-                if not reversal_df.empty:
-                    st.subheader(
-                        "रिवर्सल एग्जिट विवरण (Reversal Exit Details)"
-                    )
-
-                    for idx, (_, row) in enumerate(reversal_df.iterrows(), start=1):
-                        with st.container(border=True):
-                            st.markdown(
-                                f"**#{idx} | {row['Date']}** | `{row['Direction']}` | Entry: `{row['Entry']}` ➔ Exit: `{row['Exit']}` | PnL: **₹{row['PnL']:,.2f}**"
-                            )
-                            st.markdown(
-                                f"**कारण:** {row['SL_Reason']}"
-                            )
-
-                st.divider()
-
-                st.subheader("Complete Trade History")
-
-                st.dataframe(
-                    trades_df,
-                    use_container_width=True,
-                    hide_index=True,
-                )
-
-                csv = trades_df.to_csv(
-                    index=False
-                ).encode("utf-8")
-
-                st.download_button(
-                    "Download Trade History CSV",
-                    data=csv,
-                    file_name="master_pro_backtest_trades.csv",
-                    mime="text/csv",
-                )
-
-                if not equity_df.empty:
-                    st.subheader("Equity Curve")
-
-                    chart_df = equity_df.copy()
-
-                    chart_df["Trade Number"] = np.arange(
-                        len(chart_df)
-                    )
-
-                    st.line_chart(
-                        chart_df.set_index("Trade Number")[
-                            ["Equity"]
-                        ]
-                    )
-
-            st.divider()
-
-            st.subheader("Latest Market Data")
-
-            latest_display = pd.DataFrame(
-                {
-                    "Metric": [
-                        "Close",
-                        "ATR 14",
-                        "RSI 14",
-                        "ADX",
-                        "MACD",
-                        "VWAP Proxy",
-                        "Volume Profile POC Proxy",
-                        "Historical MTF Proxy",
-                    ],
-                    "Value": [
-                        latest_row["close"],
-                        latest_row["atr_14"],
-                        latest_row["rsi_14"],
-                        latest_row["adx"],
-                        latest_row["macd"],
-                        latest_row["vwap"],
-                        latest_row["vp_poc"],
-                        latest_row["mtf_bias"],
-                    ],
-                }
-            )
-
-            st.dataframe(
-                latest_display,
-                use_container_width=True,
-                hide_index=True,
-            )
-
+        if qty == 0:
             st.warning(
-                "महत्वपूर्ण: यह historical research/paper-backtest है। "
-                "Yahoo Finance डेटा में वास्तविक bid/ask footprint, "
-                "Level-2 order book या verified institutional flow उपलब्ध "
-                "होना सुनिश्चित नहीं है। Index point simulation को "
-                "वास्तविक tradable contract PnL न मानें। "
-                "Live trading इस code में सक्षम नहीं है।"
+                "इस Entry और Stop Loss के अनुसार Quantity शून्य है। "
+                "जोखिम सीमा बढ़ाकर जबरन ट्रेड न लें।"
             )
+
+        st.info(
+            "यह Reference Trade Plan है। Backtest में Entry अगले Candle "
+            "के Open पर होती है। वास्तविक Entry, Gap और Slippage से "
+            "अलग हो सकती है।"
+        )
 
 else:
     st.info(
-        "Market चुनें और Run Analysis दबाएँ। "
-        "पहली बार डेटा डाउनलोड होने में कुछ समय लग सकता है।"
+        "अभी BUY या SELL Signal नहीं है। इसलिए नया Trade Plan नहीं बनाया गया।"
     )
+
+# ============================================================
+# REVERSAL RADAR
+# ============================================================
+
+st.header("🔄 Reversal Radar")
+
+buy_reversal, buy_reversal_reasons = detect_reversal(
+    last,
+    "BUY"
+)
+
+sell_reversal, sell_reversal_reasons = detect_reversal(
+    last,
+    "SELL"
+)
+
+r1, r2 = st.columns(2)
+
+with r1:
+    st.subheader("BUY Position के विरुद्ध संकेत")
+
+    if buy_reversal:
+        st.error(
+            "Bearish Reversal Risk"
+        )
+        for reason in buy_reversal_reasons:
+            st.write("•", reason)
+    else:
+        st.success(
+            "मजबूत Bearish Reversal पुष्टि नहीं हुई"
+        )
+
+with r2:
+    st.subheader("SELL Position के विरुद्ध संकेत")
+
+    if sell_reversal:
+        st.error(
+            "Bullish Reversal Risk"
+        )
+        for reason in sell_reversal_reasons:
+            st.write("•", reason)
+    else:
+        st.success(
+            "मजबूत Bullish Reversal पुष्टि नहीं हुई"
+        )
+
+# ============================================================
+# PRICE CHART
+# ============================================================
+
+st.header("📉 Price Action Chart")
+
+st.plotly_chart(
+    make_price_chart(df, instrument),
+    use_container_width=True,
+    config={
+        "displayModeBar": True,
+        "responsive": True
+    }
+)
+
+# ============================================================
+# ICT / SMC DETAILS
+# ============================================================
+
+st.header("🏦 ICT और Smart Money Analysis")
+
+smc_columns = st.columns(3)
+
+smc_columns[0].metric(
+    "Bullish Liquidity Sweep",
+    "हाँ" if last["bull_liq_sweep"] else "नहीं"
+)
+
+smc_columns[1].metric(
+    "Bearish Liquidity Sweep",
+    "हाँ" if last["bear_liq_sweep"] else "नहीं"
+)
+
+smc_columns[2].metric(
+    "Bullish FVG",
+    "हाँ" if last["bull_fvg"] else "नहीं"
+)
+
+smc_columns = st.columns(3)
+
+smc_columns[0].metric(
+    "Bearish FVG",
+    "हाँ" if last["bear_fvg"] else "नहीं"
+)
+
+smc_columns[1].metric(
+    "Bullish OB Approximation",
+    "हाँ" if last["bull_ob"] else "नहीं"
+)
+
+smc_columns[2].metric(
+    "Bearish OB Approximation",
+    "हाँ" if last["bear_ob"] else "नहीं"
+)
+
+st.caption(
+    "महत्वपूर्ण: Yahoo OHLCV से बने OB, FVG, MSS, Liquidity और "
+    "Volume संकेत तकनीकी अनुमान हैं। इन्हें वास्तविक institutional "
+    "orders या verified footprint data नहीं माना जा सकता।"
+)
+
+# ============================================================
+# MULTI-TIMEFRAME SUMMARY
+# ============================================================
+
+st.header("⏱️ Multi-Timeframe Summary")
+
+mtf_rows = []
+
+for label, rule in [
+    ("15 मिनट", "15min"),
+    ("1 घंटा", "1h"),
+    ("1 दिन", "1D"),
+    ("1 सप्ताह", "1W"),
+]:
+    try:
+        bias_series = make_mtf_bias(df, rule)
+        bias = bias_series.iloc[-1]
+
+        mtf_rows.append({
+            "Timeframe": label,
+            "Bias": bias,
+            "व्याख्या": (
+                "Higher High / Higher Trend की तरफ"
+                if bias == "BULLISH"
+                else "Lower Low / Lower Trend की तरफ"
+                if bias == "BEARISH"
+                else "स्पष्ट Trend नहीं"
+            )
+        })
+
+    except Exception:
+        mtf_rows.append({
+            "Timeframe": label,
+            "Bias": "Unavailable",
+            "व्याख्या": "डेटा उपलब्ध नहीं"
+        })
+
+st.dataframe(
+    pd.DataFrame(mtf_rows),
+    use_container_width=True,
+    hide_index=True
+)
+
+# ============================================================
+# BACKTEST
+# ============================================================
+
+st.header("🧪 Historical Backtesting")
+
+st.write(
+    f"**चुनी गई अवधि:** {period_label}  |  "
+    f"**चुना गया Timeframe:** {interval_label}"
+)
+
+st.caption(
+    f"वास्तविक Yahoo Finance Data: {actual_period} / {actual_interval}. "
+    "Provider restrictions के कारण चयनित अवधि या interval बदला गया हो सकता है।"
+)
+
+with st.spinner("Backtest चल रहा है..."):
+    trades, ending_equity = run_backtest(
+        df=df,
+        starting_capital=capital,
+        risk_pct=risk_pct,
+        max_rupee_risk=max_rupee_risk,
+        daily_loss_limit_pct=daily_loss_pct,
+        max_daily_trades=daily_trade_limit,
+        max_consecutive_losses=consecutive_loss_limit,
+        target1_r=target1_r,
+        final_target_r=final_target_r,
+        partial_pct=partial_pct,
+        max_bars=time_exit_bars,
+        slippage_bps=slippage_bps,
+        charges_bps=charges_bps,
+        taxes_bps=taxes_bps
+    )
+
+if trades.empty:
+    st.warning(
+        "चुनी गई अवधि में कोई Completed Trade नहीं मिला। "
+        "अलग Timeframe या अधिक Historical Data चुनें।"
+    )
+
+else:
+    metrics = calculate_backtest_metrics(
+        trades,
+        capital
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+
+    m1.metric(
+        "Total Trades",
+        int(metrics["Total Trades"])
+    )
+
+    m2.metric(
+        "Win Rate",
+        f"{metrics['Win Rate']:.2f}%"
+    )
+
+    m3.metric(
+        "Net P&L",
+        f"₹{metrics['Net P&L']:,.2f}"
+    )
+
+    m4.metric(
+        "Ending Capital",
+        f"₹{metrics['Ending Capital']:,.2f}"
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+
+    m1.metric(
+        "Winning Trades",
+        int(metrics["Winning Trades"])
+    )
+
+    m2.metric(
+        "Losing Trades",
+        int(metrics["Losing Trades"])
+    )
+
+    pf = metrics["Profit Factor"]
+
+    m3.metric(
+        "Profit Factor",
+        "∞" if np.isinf(pf) else f"{pf:.2f}"
+    )
+
+    m4.metric(
+        "Maximum Drawdown",
+        f"{metrics['Maximum Drawdown']:.2f}%"
+    )
+
+    m1, m2, m3 = st.columns(3)
+
+    m1.metric(
+        "Average Winning Trade",
+        f"₹{metrics['Average Win']:,.2f}"
+    )
+
+    m2.metric(
+        "Average Losing Trade",
+        f"₹{metrics['Average Loss']:,.2f}"
+    )
+
+    m3.metric(
+        "Expectancy per Exit",
+        f"₹{metrics['Expectancy']:,.2f}"
+    )
+
+    # Equity Curve
+    st.subheader("📈 Equity Curve")
+
+    equity_fig = go.Figure()
+
+    equity_fig.add_trace(
+        go.Scatter(
+            x=trades["Exit Time"],
+            y=trades["Equity"],
+            mode="lines",
+            name="Equity",
+            line=dict(width=2)
+        )
+    )
+
+    equity_fig.add_hline(
+        y=capital,
+        line_dash="dash",
+        annotation_text="Initial Capital"
+    )
+
+    equity_fig.update_layout(
+        height=350,
+        template="plotly_dark",
+        margin=dict(l=5, r=5, t=35, b=5)
+    )
+
+    st.plotly_chart(
+        equity_fig,
+        use_container_width=True
+    )
+
+    # Exit reasons
+    st.subheader("Exit Reasons का विश्लेषण")
+
+    exit_summary = (
+        trades.groupby(
+            ["Exit Type", "Exit Reason Hindi"],
+            dropna=False
+        )
+        .agg(
+            Trades=("Net P&L", "count"),
+            Net_PnL=("Net P&L", "sum")
+        )
+        .reset_index()
+    )
+
+    st.dataframe(
+        exit_summary.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    # Trade history
+    st.subheader("पूरी Trade History")
+
+    display_trades = trades.copy()
+
+    for col in ["Entry Time", "Exit Time"]:
+        display_trades[col] = (
+            pd.to_datetime(display_trades[col])
+            .astype(str)
+        )
+
+    st.dataframe(
+        display_trades.round(2),
+        use_container_width=True,
+        hide_index=True
+    )
+
+    csv = trades.to_csv(index=False).encode("utf-8")
+
+    st.download_button(
+        "⬇️ Backtest Trade History CSV डाउनलोड करें",
+        data=csv,
+        file_name=f"{symbol}_backtest_trades.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
+
+# ============================================================
+# INDICATOR DATA
+# ============================================================
+
+with st.expander("सभी Indicators और Historical Signals देखें"):
+    columns_to_show = [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "ema_20",
+        "ema_50",
+        "ema_200",
+        "rsi_14",
+        "macd",
+        "macd_signal",
+        "adx",
+        "atr_14",
+        "vwap",
+        "relative_volume",
+        "mtf_bias",
+        "buy_votes",
+        "sell_votes",
+        "signal",
+        "signal_reason",
+        "signal_reasons"
+    ]
+
+    available_columns = [
+        c for c in columns_to_show
+        if c in df.columns
+    ]
+
+    st.dataframe(
+        df[available_columns].tail(100).round(3),
+        use_container_width=True
+    )
+
+# ============================================================
+# DATA DOWNLOAD
+# ============================================================
+
+st.header("📥 Historical Data")
+
+st.download_button(
+    "Historical OHLCV CSV डाउनलोड करें",
+    data=raw.to_csv().encode("utf-8"),
+    file_name=f"{symbol}_historical_data.csv",
+    mime="text/csv",
+    use_container_width=True
+)
+
+# ============================================================
+# FINAL WARNINGS
+# ============================================================
+
+st.divider()
+
+st.subheader("⚠️ जरूरी जानकारी")
+
+st.markdown("""
+- यह Dashboard Research और Paper Backtesting के लिए है। इसमें Live Order Execution नहीं है।
+- Yahoo Finance की 60 दिन से 10 वर्ष की उपलब्धता चुने गए interval और instrument पर निर्भर करती है।
+- 60 दिन, 90 दिन, 1 वर्ष, 2 वर्ष, 3 वर्ष, 5 वर्ष और 10 वर्ष के विकल्प उपलब्ध हैं।
+- लंबे historical backtest के लिए Daily candles इस्तेमाल किए जाते हैं।
+- Intraday data की उपलब्धता Yahoo Finance की अपनी सीमाओं के अधीन है।
+- Signal का मतलब निश्चित लाभ नहीं है।
+- Target 1 पर Partial Booking के बाद बची Quantity पर Break-even और Trailing SL लागू होता है।
+- एक ही Candle में Stop Loss और Target दोनों छूने पर Backtest में Stop Loss पहले माना जाता है।
+- Gap Stop पर Stop Price नहीं, बल्कि उपलब्ध Open Price से Exit माना जाता है।
+- वास्तविक Brokerage, STT, GST, Stamp Duty, Exchange Charges और अन्य Taxes को अपने Broker के अनुसार सेट करें।
+- OHLCV से अनुमानित Buying/Selling Pressure वास्तविक Bid/Ask Footprint या Order Flow नहीं है।
+- Live Trading से पहले अलग Out-of-Sample और Walk-Forward Testing आवश्यक है।
+""")
+
+st.caption(
+    f"Data: Yahoo Finance | Symbol: {symbol} | "
+    f"Last Candle: {df.index[-1]} | "
+    f"Dashboard Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
+)
