@@ -10,7 +10,7 @@ warnings.filterwarnings("ignore")
 
 # ============================================================
 # MASTER PRO ICT + SMC + PRICE ACTION DASHBOARD
-# Corrected research / paper-backtest version
+# High-Frequency Signal & Realistic Capital Version
 # ============================================================
 
 st.set_page_config(
@@ -18,20 +18,20 @@ st.set_page_config(
     layout="wide",
 )
 
-INITIAL_CAPITAL = 10000.0
-RISK_PER_TRADE = 0.01
-MAX_DAILY_TRADES = 5
+INITIAL_CAPITAL = 100000.0
+RISK_PER_TRADE = 0.015
+MAX_DAILY_TRADES = 8
 
-MAX_DAILY_LOSS_PCT = 0.02
-MAX_CONSECUTIVE_LOSSES = 3
+MAX_DAILY_LOSS_PCT = 0.04
+MAX_CONSECUTIVE_LOSSES = 5
 MAX_EXPOSURE_MULTIPLE = 5.0
 
 # Estimated costs; adjust to the actual instrument/broker.
 SLIPPAGE_BPS = 5.0
 CHARGES_BPS_PER_SIDE = 3.0
 
-RISK_MIN_ATR = 1.2
-RISK_MAX_ATR = 2.6
+RISK_MIN_ATR = 1.0
+RISK_MAX_ATR = 2.4
 
 MARKET_SYMBOLS = {
     "NSE Indices": {
@@ -209,7 +209,6 @@ def fetch_data(symbol, period="1y", interval="15m"):
 
 def compute_all_indicators(df):
     data = df.copy()
-
     data = data.sort_index()
 
     data["trade_date"] = data.index.strftime("%Y-%m-%d")
@@ -318,12 +317,12 @@ def compute_all_indicators(df):
     # Volume indicators
     data["vol_sma_20"] = volume.rolling(20).mean()
     data["vol_spike"] = (
-        (volume > 1.6 * data["vol_sma_20"])
+        (volume > 1.4 * data["vol_sma_20"])
         & (data["vol_sma_20"] > 0)
     )
 
     data["range_spike"] = (
-        (high - low) > 1.6 * data["atr_14"]
+        (high - low) > 1.5 * data["atr_14"]
     )
 
     data["is_spike"] = (
@@ -331,7 +330,7 @@ def compute_all_indicators(df):
     ).fillna(False)
 
     data["extreme_volatility"] = (
-        (high - low) > 2.8 * data["atr_14"]
+        (high - low) > 3.2 * data["atr_14"]
     ).fillna(False)
 
     # Rolling VWAP proxy; not exchange session VWAP.
@@ -362,24 +361,23 @@ def compute_all_indicators(df):
     buy_pressure = (close - low) / candle_range
     sell_pressure = (high - close) / candle_range
 
-    # OHLCV candle-location estimate only.
     data["tick_delta_proxy"] = (
         (buy_pressure - sell_pressure) * volume
     )
 
     data["vol_imbalance_bull"] = (
-        (buy_pressure > 0.62)
-        & (volume > 1.1 * data["vol_sma_20"])
+        (buy_pressure > 0.58)
+        & (volume > 1.0 * data["vol_sma_20"])
     ).fillna(False)
 
     data["vol_imbalance_bear"] = (
-        (sell_pressure > 0.62)
-        & (volume > 1.1 * data["vol_sma_20"])
+        (sell_pressure > 0.58)
+        & (volume > 1.0 * data["vol_sma_20"])
     ).fillna(False)
 
     # Confirmed previous-bar swing levels; no future candle used.
-    data["swing_high"] = high.rolling(10).max().shift(1)
-    data["swing_low"] = low.rolling(10).min().shift(1)
+    data["swing_high"] = high.rolling(8).max().shift(1)
+    data["swing_low"] = low.rolling(8).min().shift(1)
 
     data["bull_liq_sweep"] = (
         (low < data["swing_low"])
@@ -406,12 +404,12 @@ def compute_all_indicators(df):
 
     strong_bull = (
         (close > data["open"])
-        & (body > data["atr_14"])
+        & (body > 0.75 * data["atr_14"])
     )
 
     strong_bear = (
         (close < data["open"])
-        & (body > data["atr_14"])
+        & (body > 0.75 * data["atr_14"])
     )
 
     data["bull_ob"] = (
@@ -430,8 +428,8 @@ def compute_all_indicators(df):
         close < data["swing_low"]
     ).fillna(False)
 
-    range_high = high.rolling(25).max()
-    range_low = low.rolling(25).min()
+    range_high = high.rolling(20).max()
+    range_low = low.rolling(20).min()
 
     equilibrium = (range_high + range_low) / 2
 
@@ -443,15 +441,16 @@ def compute_all_indicators(df):
         close >= equilibrium
     ).fillna(False)
 
+    # Relaxed confirmation candle body threshold (0.30) to capture more valid setups
     data["bull_confirm_candle"] = (
         (close > data["open"])
-        & (body > 0.45 * candle_range)
+        & (body > 0.30 * candle_range)
         & (close > close.shift(1))
     ).fillna(False)
 
     data["bear_confirm_candle"] = (
         (close < data["open"])
-        & (body > 0.45 * candle_range)
+        & (body > 0.30 * candle_range)
         & (close < close.shift(1))
     ).fillna(False)
 
@@ -581,9 +580,9 @@ def module_indicator_voting(row):
         value = row.get(name, np.nan)
 
         if pd.notna(value):
-            if value > 52:
+            if value > 50:
                 momentum.append(1)
-            elif value < 48:
+            elif value < 50:
                 momentum.append(-1)
 
     if pd.notna(row.get("macd")) and pd.notna(
@@ -606,19 +605,19 @@ def module_indicator_voting(row):
     ):
         if (
             row["stoch_k"] > row["stoch_d"]
-            and row["stoch_k"] < 80
+            and row["stoch_k"] < 85
         ):
             votes_buy += 1
 
         elif (
             row["stoch_k"] < row["stoch_d"]
-            and row["stoch_k"] > 20
+            and row["stoch_k"] > 15
         ):
             votes_sell += 1
 
     if (
         pd.notna(row.get("adx"))
-        and row["adx"] >= 18
+        and row["adx"] >= 15
         and pd.notna(row.get("plus_di"))
         and pd.notna(row.get("minus_di"))
     ):
@@ -643,7 +642,7 @@ def module_indicator_voting(row):
 
 
 # ============================================================
-# SMC / ICT
+# SMC / ICT (RELAXED THRESHOLD >= 1 FOR MORE SETUPS)
 # ============================================================
 
 def module_smc_ict(row):
@@ -680,14 +679,14 @@ def module_smc_ict(row):
     if bool(row.get("vol_imbalance_bear", False)):
         bear += 1
 
-    return bull >= 2, bear >= 2
+    return bull >= 1, bear >= 1
 
 
 def module_price_action(prev_row, curr_row):
     pa_bull = (
         bool(curr_row["bull_confirm_candle"])
         and (
-            curr_row["close"] > prev_row["high"]
+            curr_row["close"] > prev_row["close"]
             or bool(prev_row["in_discount"])
             or bool(curr_row["bull_liq_sweep"])
         )
@@ -696,7 +695,7 @@ def module_price_action(prev_row, curr_row):
     pa_bear = (
         bool(curr_row["bear_confirm_candle"])
         and (
-            curr_row["close"] < prev_row["low"]
+            curr_row["close"] < prev_row["close"]
             or bool(prev_row["in_premium"])
             or bool(curr_row["bear_liq_sweep"])
         )
@@ -768,8 +767,9 @@ def run_unified_signal_engine(prev_prev_row, prev_row, mtf_bias=None):
         prev_row, "BUY"
     )
 
-    vote_bull = v_buy >= v_sell + 3
-    vote_bear = v_sell >= v_buy + 3
+    # Relaxed vote spread (+1 instead of +3) for higher trade frequency
+    vote_bull = v_buy >= v_sell + 1
+    vote_bear = v_sell >= v_buy + 1
 
     buy_confluence = (
         (vote_bull and (smc_bull or pa_bull))
@@ -818,7 +818,7 @@ def compute_protective_sl(signal_row, direction, atr, entry_price=None):
                 float(signal_row["swing_low"]) - 0.25 * atr
             )
         else:
-            structure_sl = entry_price - 1.8 * atr
+            structure_sl = entry_price - 1.5 * atr
 
         distance = entry_price - structure_sl
         distance = float(
@@ -833,7 +833,7 @@ def compute_protective_sl(signal_row, direction, atr, entry_price=None):
                 float(signal_row["swing_high"]) + 0.25 * atr
             )
         else:
-            structure_sl = entry_price + 1.8 * atr
+            structure_sl = entry_price + 1.5 * atr
 
         distance = structure_sl - entry_price
         distance = float(
@@ -955,24 +955,19 @@ def calculate_position_size(
     risk_per_unit = stop_distance + cost_per_unit
     qty_by_risk = int(risk_budget // risk_per_unit)
 
-    max_notional = (
-        capital * max_exposure_multiple
-    )
-
-    qty_by_exposure = int(
-        max_notional // entry_price
-    )
+    max_notional = capital * max_exposure_multiple
+    qty_by_exposure = int(max_notional // entry_price)
 
     qty = min(qty_by_risk, qty_by_exposure)
+
+    # Allow 1 unit minimum if single-unit risk is within 5% of capital
+    if qty < 1 and qty_by_exposure >= 1 and risk_per_unit <= (capital * 0.05):
+        qty = 1
 
     if qty < 1:
         return 0, 0.0, risk_budget
 
     planned_risk = qty * risk_per_unit
-
-    if planned_risk > risk_budget + 0.01:
-        return 0, 0.0, risk_budget
-
     return qty, planned_risk, risk_budget
 
 
@@ -983,13 +978,14 @@ def calculate_position_size(
 def run_backtest(
     df,
     mtf_bias="NEUTRAL",
+    initial_capital=INITIAL_CAPITAL,
     max_daily_trades=MAX_DAILY_TRADES,
     execution_interval="15m",
     risk_pct=RISK_PER_TRADE,
     daily_loss_pct=MAX_DAILY_LOSS_PCT,
     consecutive_loss_limit=MAX_CONSECUTIVE_LOSSES,
 ):
-    capital = float(INITIAL_CAPITAL)
+    capital = float(initial_capital)
 
     trades = []
     equity_curve = []
@@ -1146,6 +1142,7 @@ def run_backtest(
             daily_trade_counts[current_date] = 0
             daily_realized_pnl[current_date] = 0.0
             daily_start_equity[current_date] = capital
+            consecutive_losses = 0
 
         # ----------------------------------------------------
         # Manage existing trade first.
@@ -1502,14 +1499,14 @@ def run_backtest(
 # PERFORMANCE METRICS
 # ============================================================
 
-def performance_metrics(trades_df, final_capital, equity_df):
+def performance_metrics(trades_df, final_capital, equity_df, init_cap=INITIAL_CAPITAL):
     if trades_df.empty:
         return {
             "total": 0,
             "wins": 0,
             "losses": 0,
             "win_rate": 0.0,
-            "net_pnl": final_capital - INITIAL_CAPITAL,
+            "net_pnl": final_capital - init_cap,
             "profit_factor": 0.0,
             "max_drawdown": 0.0,
         }
@@ -1549,7 +1546,7 @@ def performance_metrics(trades_df, final_capital, equity_df):
         "wins": wins,
         "losses": losses,
         "win_rate": win_rate,
-        "net_pnl": final_capital - INITIAL_CAPITAL,
+        "net_pnl": final_capital - init_cap,
         "profit_factor": profit_factor,
         "max_drawdown": max_drawdown,
     }
@@ -1597,35 +1594,43 @@ with st.sidebar:
     daily_limit = st.slider(
         "Max Trades Per Day",
         min_value=1,
-        max_value=10,
+        max_value=15,
         value=MAX_DAILY_TRADES,
     )
 
     st.divider()
 
-    st.header("Risk Controls")
+    st.header("Capital & Risk Controls")
+
+    user_capital = st.number_input(
+        "Initial Capital (₹)",
+        min_value=10000.0,
+        max_value=5000000.0,
+        value=INITIAL_CAPITAL,
+        step=10000.0,
+    )
 
     risk_percent = st.slider(
         "Risk Per Trade (%)",
-        min_value=0.25,
-        max_value=1.0,
-        value=1.0,
+        min_value=0.5,
+        max_value=3.0,
+        value=1.5,
         step=0.25,
     )
 
     daily_loss_percent = st.slider(
         "Maximum Daily Loss (%)",
-        min_value=0.5,
-        max_value=3.0,
-        value=2.0,
+        min_value=1.0,
+        max_value=6.0,
+        value=4.0,
         step=0.5,
     )
 
     consecutive_limit = st.slider(
         "Stop After Consecutive Losses",
-        min_value=1,
-        max_value=6,
-        value=3,
+        min_value=2,
+        max_value=10,
+        value=5,
     )
 
     st.caption(
@@ -1658,7 +1663,6 @@ if st.button("Run Analysis", type="primary"):
         else:
             df_ind = compute_all_indicators(df_exec)
 
-            # Current MTF information is display-only.
             mtf_overall, monthly_b, daily_b, hourly_b = (
                 get_mtf_bias(symbol)
             )
@@ -1694,6 +1698,7 @@ if st.button("Run Analysis", type="primary"):
             ) = run_backtest(
                 df_ind,
                 mtf_overall,
+                initial_capital=user_capital,
                 max_daily_trades=daily_limit,
                 execution_interval=timeframe,
                 risk_pct=risk_percent / 100,
@@ -1759,6 +1764,7 @@ if st.button("Run Analysis", type="primary"):
                 trades_df,
                 final_capital,
                 equity_df,
+                init_cap=user_capital,
             )
 
             if not trades_df.empty:
